@@ -110,6 +110,10 @@ Nineteen configurations use the shared runtime through an explicit ablation laun
 
 The catalog provides the exact identifiers, budgets, and repeated-run commands. The [protocol identifier](ablations/PROTOCOL_VERSIONS.md) binds each label to one implementation. Launch files must use the current protocol version and arm labels.
 
+## Benchmark optimizers
+
+[benchmarks/sceua_nsga2/](benchmarks/sceua_nsga2/README.md) contains the code of the SCE-UA and NSGA-II benchmark runs in the manuscript (five runs each, 3,000 VIC and 1,000 routing model runs per sub-basin). It runs independently of the LLM framework and records the same kind of source fingerprint.
+
 ## Reproducibility
 
 Preparation records source, prompt, configuration, and input fingerprints for the selected run. Fresh runs on another basin do not need to match the example basin's hashes. Exploration reuse requires a compatible complete bundle with matching numerical inputs and design; an isolated text summary is insufficient.
@@ -122,4 +126,5 @@ Failed or invalid LLM responses follow the shared retry/fallback policy. Records
 
 - [Preprint, Version 1](https://doi.org/10.21203/rs.3.rs-10106384/v1)
 - Companion dataset, Version 2: [https://zenodo.org/records/24047339](https://zenodo.org/records/24047339) (DOI [10.5281/zenodo.24047339](https://doi.org/10.5281/zenodo.24047339))
-- [MIT License](LICENSE) for the framework; the [`routing/`](routing/README.md) subtree retains its separately documented upstream provenance.
+- Archived code, all versions: DOI [10.5281/zenodo.24765874](https://doi.org/10.5281/zenodo.24765874)
+- [MIT License](LICENSE) for the framework; the [`routing/`](routing/README.md) subtree retains its separately documented upstream provenance, and the SCE-UA code in `benchmarks/sceua_nsga2/` is adapted from SPOTPY (see its [third-party notices](benchmarks/sceua_nsga2/THIRD_PARTY_NOTICES.md)).

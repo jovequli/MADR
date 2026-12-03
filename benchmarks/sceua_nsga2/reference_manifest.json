@@ -1,0 +1,2555 @@
+{
+  "schema_version": 1,
+  "purpose": "Verify archive-A source identity, then prepare isolated VIC/routing working inputs with the authorized Claude BB direction overlay.",
+  "root_argument": "Directory itself named from server2, containing outputs/, docs/, cali_batch_test/. Do not pass its parent.",
+  "reference_evidence": [
+    "20260920_input_protocol_audit/canonical_inputs/canonical_station_inputs.json",
+    "20260919_server2_audit/input_audit/input_dependencies_evidence.json"
+  ],
+  "file_count": 358,
+  "bytes_expected": 535325475,
+  "scope_notes": [
+    "Only 305 forcing files required by the five active soil coordinate sets, not every extra forcing file in each folder.",
+    "Five station observations come from cali_batch_test/data/obs.",
+    "Use Linux rout without .exe; archived rout.exe is PE/Windows and not a Linux candidate.",
+    "VIC folder says5.1.0 but saved native outputs and source self-report5.0.1.",
+    "Existing global/routing templates retain old paths; this tool reports them and never rewrites.",
+    "BB target hash recognition is not approval to change direction topology.",
+    "Only the newly created work copy of BB_direc.txt is replaced. Source archive A must still match its original 358-file hashes."
+  ],
+  "files": [
+    {
+      "relative_path": "cali_batch_test/data/obs/BB/51080_bengbu.txt",
+      "role": "observation",
+      "bytes": 566225,
+      "archive_sha256": "99f67dfb5b20299f2c07e99872dac070baf77e84cfc5d1d5c873ed9c0f9c4de1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "cali_batch_test/data/obs/JJJ/HUAIH-51590-jiangjiaji.txt",
+      "role": "observation",
+      "bytes": 457084,
+      "archive_sha256": "07c9f8a1544eea2d06099d42eb6535f79827d6644992b419c364ce8093cbc6b4",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "cali_batch_test/data/obs/WJB/HUAIH-51030-wangjiaba.txt",
+      "role": "observation",
+      "bytes": 516136,
+      "archive_sha256": "860eee13886082b7cf3458ad91229c890b25ab8e10ed66e26861e74314382c89",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "cali_batch_test/data/obs/XX/51012-2-xixian.txt",
+      "role": "observation",
+      "bytes": 490546,
+      "archive_sha256": "5c1b897cc6277f6668cc8889c465bf6ceb850e6b65ca2ed8a522ce18d3f40c27",
+      "station": "XX"
+    },
+    {
+      "relative_path": "cali_batch_test/data/obs/ZK/HUAIH-51760-zhoukou.txt",
+      "role": "observation",
+      "bytes": 484537,
+      "archive_sha256": "56cf3d030550498d538851c367b682e6c9d47831ef30780d571c91d0378bcc7a",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "cali_batch_test/model/VIC-5.1.0/vic/drivers/classic/vic_classic.exe",
+      "role": "binary_vic",
+      "bytes": 1590560,
+      "archive_sha256": "29df6d78eb0bbe503a288324a5243948b5aa138932365c7373fb17e14cc83fa8",
+      "expected_format": "ELF64",
+      "expected_machine": "x86_64",
+      "interpreter": "/lib64/ld-linux-x86-64.so.2",
+      "required_glibc_min": "2.38",
+      "needed_libraries": [
+        "libm.so.6",
+        "libc.so.6"
+      ]
+    },
+    {
+      "relative_path": "cali_batch_test/model/route_1.0/src/rout",
+      "role": "binary_routing",
+      "bytes": 43464,
+      "archive_sha256": "9b7d34d31528347563af4a41c97c08f81ac87a69affc8d547c4686020e4b27ea",
+      "expected_format": "ELF64",
+      "expected_machine": "x86_64",
+      "interpreter": "/lib64/ld-linux-x86-64.so.2",
+      "required_glibc_min": "2.34",
+      "needed_libraries": [
+        "libgfortran.so.5",
+        "libm.so.6",
+        "libc.so.6",
+        "libgcc_s.so.1"
+      ]
+    },
+    {
+      "relative_path": "docs/vic_param/veglib.LDAS",
+      "role": "veglib",
+      "bytes": 4958,
+      "archive_sha256": "c9a7fbb3692778ef6df85b04a13957bc8d5fb7a59dc0a6c99fa9377518be05f1"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/BB_direc.txt",
+      "role": "routing_direc.txt",
+      "bytes": 879,
+      "archive_sha256": "6b3083f623612ad53480ba9b16a7052f426fb4883df7a90b3c4a6f422cde4ece",
+      "station": "BB",
+      "claude_target_sha256": "a58415269e333dfb901d60c8a50f47a5fa79a7ad7c63661e991c8f50af0e5bb8",
+      "variant_note": "Archive A original required; authorized Claude-active target is applied only to new work input."
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/BB_frac.txt",
+      "role": "routing_frac.txt",
+      "bytes": 2029,
+      "archive_sha256": "9022370883c7f226ea9aa84069c20d5541a800612963e5d37d3d51a684634191",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/BB_staloc.txt",
+      "role": "routing_staloc.txt",
+      "bytes": 21,
+      "archive_sha256": "29adafb9145ae4cc5af9ae117c038dc87b48be4704afbab1bac3787a81563304",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/BB_xmask.txt",
+      "role": "routing_xmask.txt",
+      "bytes": 1773,
+      "archive_sha256": "0ff14c3579cc1741115b638e4af3cc09c13e67befa9aa47f7694770e3a692c14",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/UH.all",
+      "role": "routing_UH.all",
+      "bytes": 146,
+      "archive_sha256": "0e20de00357cba7a45ba0574833cc61bebe1228a93d7ad9fd1b064d18248910e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/routing_param/rout_global.txt",
+      "role": "routing_global",
+      "bytes": 501,
+      "archive_sha256": "fc47d56e6f62a8290d0ebf135569db41db8ee503bee0cfacf2a2117f50525b1c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.1250_115.6250",
+      "role": "forcing",
+      "bytes": 1722028,
+      "archive_sha256": "2024b30b2ddfa8192a056d4de7cbe29c12d7d5490d5b228a7d54193f201b9348",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.1250_115.8750",
+      "role": "forcing",
+      "bytes": 1722091,
+      "archive_sha256": "4bb451982ab458e7be0d504762022af1d60e82d2bcb392b8cec71de1ebfe9eda",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.1250_116.1250",
+      "role": "forcing",
+      "bytes": 1722308,
+      "archive_sha256": "5e8ab45a5543e4403cb1f2225c6de422d943fcb95261bf3f0148155d61ac446a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.1250_116.3750",
+      "role": "forcing",
+      "bytes": 1722394,
+      "archive_sha256": "85905f19444c5bda466cc09c06ebd0afbb9bbec5c999f6d3213d26ef14a264eb",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_114.8750",
+      "role": "forcing",
+      "bytes": 1739570,
+      "archive_sha256": "d1a1122832e8fab4044a37f87044e6b5bca1e62fd17422866fc52ea6df10e400",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_115.1250",
+      "role": "forcing",
+      "bytes": 1726702,
+      "archive_sha256": "09c6ff9776a279073e4b055ede26f9e3a28de811a8e48e3cc0c3211d5c89ef4a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_115.3750",
+      "role": "forcing",
+      "bytes": 1722130,
+      "archive_sha256": "7b50b22466461b2a2bc887186e9fd38501d038d5056cd6f3ca6bb002e3233089",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_115.6250",
+      "role": "forcing",
+      "bytes": 1722067,
+      "archive_sha256": "cb1b7364704371720b55518afd60e7cc5bbb030f83bc5a674e9dbbd93806e7d3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_115.8750",
+      "role": "forcing",
+      "bytes": 1722100,
+      "archive_sha256": "4d3353f4506db63f71e4f7d8fe69122219f02e314f7743bcce52fc43af32059a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_116.1250",
+      "role": "forcing",
+      "bytes": 1722008,
+      "archive_sha256": "e45d7f6b14d1890d0842da10889aaaed44b82d3ddbb325fbe832f2c3f97ce1b6",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_116.3750",
+      "role": "forcing",
+      "bytes": 1730868,
+      "archive_sha256": "65b8ea54c7b70d0311cedb692996dc01698a28ff710d921f71fd148c874d3b34",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.3750_116.6250",
+      "role": "forcing",
+      "bytes": 1738798,
+      "archive_sha256": "d3d0e079ac0211cc34a14fc1afae80afc21dfd08b951251bfd655c26d35b5547",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1736302,
+      "archive_sha256": "89f42033b3f10fd1eb029ec72f8ec7ab2d8ea9c2a3f555ef04edc766a0e55ca9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1730743,
+      "archive_sha256": "e753dc4e016a40393fba9e7783d34af54dcdba62de97667567c8595c8bf7bac9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1723391,
+      "archive_sha256": "60df0c25d250b0793976e9833c16b29a70d33ae094ddf4df7efa3df8c4ea0b55",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.8750",
+      "role": "forcing",
+      "bytes": 1724842,
+      "archive_sha256": "0200a6070f170d8ce8338ca770b6570b66e8b2630ab8cf10df8c81d28b0b5cfd",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.1250",
+      "role": "forcing",
+      "bytes": 1722156,
+      "archive_sha256": "78e63b37dc8e66fc2b6fd2f611f9e392bc9d909e62d008fb1e9c8e314fa6ee82",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.3750",
+      "role": "forcing",
+      "bytes": 1722717,
+      "archive_sha256": "cda7ad2b0f4b98c3f1e5005c7061889d225e036c28fed9abacc05adb03072dd8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.6250",
+      "role": "forcing",
+      "bytes": 1722037,
+      "archive_sha256": "3b65a1625634aa4689f4ec63d35a157ae79201eaf74c7e1560bef0f9c25f287a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.8750",
+      "role": "forcing",
+      "bytes": 1723354,
+      "archive_sha256": "ea61cede32abd3e774a9a10e5f9d60782c7dbe2f75b58b288712e98bfaca39ee",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_116.1250",
+      "role": "forcing",
+      "bytes": 1739388,
+      "archive_sha256": "c44a4cfcb30ae36b3c50e182a55815d141a4da12d7455a61c7d7c19d46fc3f9e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_116.3750",
+      "role": "forcing",
+      "bytes": 1746271,
+      "archive_sha256": "5777e1905d63224ecf84549accb853ca51b0c4524007f436ab2e635e9765960c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_116.6250",
+      "role": "forcing",
+      "bytes": 1748760,
+      "archive_sha256": "0b5c55e0ab10edb07491da0ba9b3c76f24654e042720bb0a497c3aedd6819d3d",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_116.8750",
+      "role": "forcing",
+      "bytes": 1749756,
+      "archive_sha256": "20054f82084ff0c7c9ce7c1221fa904532ff0b3cf02b46d374e8b4d9a6a80473",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1731592,
+      "archive_sha256": "8b993e4a8950175795cb15deec056ae9e7364ba1a89bb77f4941b5e9602515d5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1722666,
+      "archive_sha256": "e3604a4b4ed3d79d8a1be7500a467cf2039d17b4308b113c86c18b97347ccbe3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1723930,
+      "archive_sha256": "9b1367d7f3b722d5694aba32068c18bb817acf391dbcaa0b057a2e23c2284858",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1734474,
+      "archive_sha256": "3ac8e7116290613627a272f69ff9fbcdfa14eedbef67fed6417e91cabd32f7c3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.6250",
+      "role": "forcing",
+      "bytes": 1741347,
+      "archive_sha256": "0662c90076e24d82ff3a686cf7bd3b18edeac1679a958b6b688c3e4d5124b71c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.8750",
+      "role": "forcing",
+      "bytes": 1745916,
+      "archive_sha256": "f8afe4726dded860832f615f17f6e79634ca0c3d5ee48a94c2bcf0a379ccd37e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.1250",
+      "role": "forcing",
+      "bytes": 1743470,
+      "archive_sha256": "74baf3cff30c5b123461a5bce0088be5a6dce25b14407186ebaddf5922cf8c87",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.3750",
+      "role": "forcing",
+      "bytes": 1741886,
+      "archive_sha256": "2db77172ef1a52052f73fd3d8a9532f9ee752999a8afe8f98c4cf8a54c30210e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.6250",
+      "role": "forcing",
+      "bytes": 1732344,
+      "archive_sha256": "50eaaf40e15dbbc5666e03d0e82376aba28135043c17fe93e275048595a34762",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.8750",
+      "role": "forcing",
+      "bytes": 1742856,
+      "archive_sha256": "850746777966fb26b1f4b00592f5ecbc4e95fa3cfe2de1301aaa3aae71e6aa6a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_116.1250",
+      "role": "forcing",
+      "bytes": 1748225,
+      "archive_sha256": "ed2cfbbba421151c622fe8118092b86e601f5fde269f91665d1bd56589cbe505",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_116.3750",
+      "role": "forcing",
+      "bytes": 1750114,
+      "archive_sha256": "709c972656915dac9b3fa5d827620ef28409a4961c227efdc32681e7fd8573ff",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_116.6250",
+      "role": "forcing",
+      "bytes": 1749526,
+      "archive_sha256": "106fe052b62546e9adb8987c211fc9d23321627f065cfb9a35ce6dc9869c395b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_116.8750",
+      "role": "forcing",
+      "bytes": 1749016,
+      "archive_sha256": "59eb57e6e118cb84a0d255cb62ad48736455f77df5ebc429e7df00ea13374b82",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_117.1250",
+      "role": "forcing",
+      "bytes": 1749247,
+      "archive_sha256": "ee985b4d2591a50f601c667cc33e2201f4321a512e5193bfb58fe430af30c945",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.3750",
+      "role": "forcing",
+      "bytes": 1726376,
+      "archive_sha256": "f4538ddbfc84a1a472dfe1958675edce43fb3c3694b55c325fd07f93a6897085",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1722584,
+      "archive_sha256": "80fc42d90b1c273919affd55ec2447834031dd76dd088d9b39f07230121d90c3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1731247,
+      "archive_sha256": "ef8c825885db236e5c9d20d0c29857c1d05ce061d37e60a78ad2b0126bb6e3f1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1743295,
+      "archive_sha256": "225c50df7e165eca3b9223295e125c0707c82c92c1867653ea7ef8323dc347f4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.3750",
+      "role": "forcing",
+      "bytes": 1746063,
+      "archive_sha256": "06303e911e1b07381d5a96882374816da463972d933521425d0e1b3331edb2cd",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.6250",
+      "role": "forcing",
+      "bytes": 1747363,
+      "archive_sha256": "75f2df7e23303a3469b22684c682ee68d3f147ae4e307927d9f85bbeb8dd30f6",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.8750",
+      "role": "forcing",
+      "bytes": 1747886,
+      "archive_sha256": "7bf8fc9579bc6f95595d65d859e816c8e99a2ca8149c740b3a986317655d312d",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.1250",
+      "role": "forcing",
+      "bytes": 1748493,
+      "archive_sha256": "52d96d1ebed60ffefd7692aca675fcfe2a74de9c93cd548e3633c8b145c18a2f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.3750",
+      "role": "forcing",
+      "bytes": 1748440,
+      "archive_sha256": "0f30984c4eebf89bfcce09a7baf0c8aec60e864205df3d688eb3c0b4ebb64530",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.6250",
+      "role": "forcing",
+      "bytes": 1749006,
+      "archive_sha256": "ce74b69c5cd93778420caca488400c3790c048a9fcb05b8d89fe5ff28d952712",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.8750",
+      "role": "forcing",
+      "bytes": 1749224,
+      "archive_sha256": "011a76c6611970192355aa844654f30e9af09453e3f5efdf3f4055d856a4c5f0",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_116.1250",
+      "role": "forcing",
+      "bytes": 1750861,
+      "archive_sha256": "a3cc937d136b4f52a869b3b6bb200e1e3e04ad2ccf79bd429c1756f79a46e0de",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_116.3750",
+      "role": "forcing",
+      "bytes": 1750901,
+      "archive_sha256": "fc0e6d55d126b6c5c17fcab973706dead61fc67d82bd011b7b0c8086908495b8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_116.6250",
+      "role": "forcing",
+      "bytes": 1751998,
+      "archive_sha256": "dd1cb48d509f69cd89f9c05db6182a52c44be401d8e5dbe848ecfb75e668915a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_116.8750",
+      "role": "forcing",
+      "bytes": 1750855,
+      "archive_sha256": "ddc8120d72b13293b154e8fbb69b8a250f85ac2efd05f49cd7ed99f75bf394bf",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_117.1250",
+      "role": "forcing",
+      "bytes": 1747472,
+      "archive_sha256": "dc2f8fcb306a3f0f88ad782ef308a7e7ec4b2c68fb3d542ea8d21334688dc3aa",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_117.3750",
+      "role": "forcing",
+      "bytes": 1746771,
+      "archive_sha256": "9c8ceb5ff88f3f86d88fac261409149459647496a272ca3f86bac31902feaeea",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1724671,
+      "archive_sha256": "170a8f69c18878d03d69395e902aaa19194f8d8a41703b71182e643432cc316e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1733850,
+      "archive_sha256": "161d1d3dcab4564be15f812e58331269416d5715eda45848a88b18e4b3b68cd9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1741421,
+      "archive_sha256": "27867e5e1c687652b8354d15cc35d2946c7cf2df551cd2c880926097833454a4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1745652,
+      "archive_sha256": "2658db50f34c4ac6b7a1b18c0f9dd7cfa6df85abe3ce02b21265d7074ad386f8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.3750",
+      "role": "forcing",
+      "bytes": 1747245,
+      "archive_sha256": "fe3b47c110b5fd87d655d824f17b3bf60cdbd48ba9a69a1c7da066b518f36031",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.6250",
+      "role": "forcing",
+      "bytes": 1748525,
+      "archive_sha256": "83a797ad63b9fd303b984087e7f9b3d62a133de9639075a5d9aa4690e1c2b1ea",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.8750",
+      "role": "forcing",
+      "bytes": 1749254,
+      "archive_sha256": "54d40601c943ac56a130eb8994b6dd546c9576a5446c1b225b60701a771507c4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.1250",
+      "role": "forcing",
+      "bytes": 1750412,
+      "archive_sha256": "87ec1c3b55844fd038b418d2f681f70e20bcf9254fe0f092b0ef41df0e8b4873",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.3750",
+      "role": "forcing",
+      "bytes": 1750652,
+      "archive_sha256": "3b04910a68a9d7f1060a3792c3d79ac15385277db028e4534452685f8a54146e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.6250",
+      "role": "forcing",
+      "bytes": 1750788,
+      "archive_sha256": "bb036dddb1a45dcfb3e8d59c5f8436ac984bb7c55e726dc71b114b89bf1bf6a2",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.8750",
+      "role": "forcing",
+      "bytes": 1750013,
+      "archive_sha256": "940469d1a71d15a4f210d5963660baa5d0d1e3f9fc0d4243055c640903ffed28",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_116.1250",
+      "role": "forcing",
+      "bytes": 1752020,
+      "archive_sha256": "160b0cf13648ef0648a45c2795b521185cc044d5e0d210c6121dde59b8473a42",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_116.3750",
+      "role": "forcing",
+      "bytes": 1752371,
+      "archive_sha256": "4b1b8777e6622c729ccbdc2faebe04ab14565feef069820decb39926fadf08bb",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_116.6250",
+      "role": "forcing",
+      "bytes": 1752636,
+      "archive_sha256": "779e0d99a2b7fcececce13dd01d6976bc5e2201d4edae1afc2fb345bbc01fa1c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_116.8750",
+      "role": "forcing",
+      "bytes": 1752608,
+      "archive_sha256": "80d7c0cc4ada573ed199e106ddec476e1793972ce36d9abd8b77366deefe35ec",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_117.1250",
+      "role": "forcing",
+      "bytes": 1750917,
+      "archive_sha256": "20a9dbc6e41199b76b2dd60c496b24ccb070591fb8ac34aaaa8c4d266460c686",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_117.3750",
+      "role": "forcing",
+      "bytes": 1748552,
+      "archive_sha256": "d127518af94985be8c6024ae9f14f1d1fd04fc8f279847deef390d457d64c324",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_113.3750",
+      "role": "forcing",
+      "bytes": 1731838,
+      "archive_sha256": "f9ce8f56c19845a5057df95a18b5ef9148743605b927af3fb7069854baf52eb0",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1727142,
+      "archive_sha256": "b81f073053b762d494b2deea369f8f3dd986ed98d9245e821d6cc829e344c179",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1734381,
+      "archive_sha256": "29fe4b05cce747c7bcd528e30474bd560c6355863ce51a8cbc41ba6a2a8e54a8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_114.1250",
+      "role": "forcing",
+      "bytes": 1745348,
+      "archive_sha256": "853d152363fba22a8e1953dc605c0e394b54f3969a00f252befeed4b814edcbb",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1746227,
+      "archive_sha256": "a72e0113f18baefc43ee2f5641f8b7c970da17a4e55701e9cdb505aee5b7b1d0",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1748718,
+      "archive_sha256": "31e275b60a51bcb751f6263b3f02243bcb432fd77329ec36a0a75330ecbbbef3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_114.8750",
+      "role": "forcing",
+      "bytes": 1749750,
+      "archive_sha256": "96d566e2131d46826c68ab8b21ae10fa833fb0e5fbc660fb8f45ef14a71fcbe8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_115.1250",
+      "role": "forcing",
+      "bytes": 1750025,
+      "archive_sha256": "7cadba7dddf25087e112b843846dfc53438abd35bdf306dc02e8360a5f11c683",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_115.3750",
+      "role": "forcing",
+      "bytes": 1750624,
+      "archive_sha256": "0007608a98675f26e610dfa524cfedb25ea49c5cbcae837df8ee055ce7fd75ea",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_115.6250",
+      "role": "forcing",
+      "bytes": 1750696,
+      "archive_sha256": "e8ba70b57873e4ff42062a7109bbaf90365067baa0ad6371687ea7b3432d02e5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_115.8750",
+      "role": "forcing",
+      "bytes": 1751315,
+      "archive_sha256": "10d001108b9ff63aea4995eed6f7fec89f610a769e760558e826802b81b2bdf9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_116.1250",
+      "role": "forcing",
+      "bytes": 1751918,
+      "archive_sha256": "ca72f112a43ee29f89dea0601bc1d911355f7b9399e85c99e76711c95a47d789",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_116.3750",
+      "role": "forcing",
+      "bytes": 1752477,
+      "archive_sha256": "807ce5c3f812e3c0f391b40e4d493d11ac99ea224342119b07a14e9db669c41b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_116.6250",
+      "role": "forcing",
+      "bytes": 1753024,
+      "archive_sha256": "cc2cc6ba6fb2e63f1b7aa6572bdd00a7f3bd59b80e295f189222dd98e4b6fc89",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_116.8750",
+      "role": "forcing",
+      "bytes": 1752739,
+      "archive_sha256": "507196fa4a126cf6ff82f8a966c2d69336a800ac202f81bba657d1a9b2d410b8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_117.1250",
+      "role": "forcing",
+      "bytes": 1751761,
+      "archive_sha256": "e9895568b6bb384dff43d5d69faaef78115f67735e8ed292c4d8b817e6381418",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_117.3750",
+      "role": "forcing",
+      "bytes": 1743446,
+      "archive_sha256": "f382665e8e977289d90fb8ac134277133be0c38ed0db847167f3a359e36377dd",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_117.6250",
+      "role": "forcing",
+      "bytes": 1744798,
+      "archive_sha256": "678a6782608035a834baa4914cfd72a3b587d4cfce65c317259e2835ad97e318",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_113.3750",
+      "role": "forcing",
+      "bytes": 1736021,
+      "archive_sha256": "b9ebe7589e2099f71e3b64bd7b50300feea970ce58699d30708671b5e0f9916f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1726639,
+      "archive_sha256": "82d0f49ceb76f5d6232e08a3fcb805a61830a56ab57d234609d07ba676110955",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1730581,
+      "archive_sha256": "5f7f905d10c603edf1fb8e7d8e4dd378a755298b03ce70dc4af11fbe16391258",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1746805,
+      "archive_sha256": "d6936ac38b36a0a9138f836d522ba94977d8909b516ce2201654c278577778cd",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1748234,
+      "archive_sha256": "5ebd7230f58a81af8bd75317d45f93d7007c67c6e64d648ef710172b4b5553c5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_114.6250",
+      "role": "forcing",
+      "bytes": 1749450,
+      "archive_sha256": "3e2d93017ba98cdd3dcefcb2b770340ccd4e3e3e67eeacee939cb8e1e35c00fe",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_114.8750",
+      "role": "forcing",
+      "bytes": 1749723,
+      "archive_sha256": "b71845354ad0fec59d049e706b453b89c1774f3b57db09313ff5a6e249b9c34c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_115.1250",
+      "role": "forcing",
+      "bytes": 1749902,
+      "archive_sha256": "63f70441fc62c33b2d42306107d143c11e56c8f9c9dd01ac0140be382916f452",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_115.3750",
+      "role": "forcing",
+      "bytes": 1750273,
+      "archive_sha256": "3833d15b29965b17e516cb6f27c0c7e6ab72a9ac42f1b97ed5ee61aaa4611b0e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_115.6250",
+      "role": "forcing",
+      "bytes": 1750773,
+      "archive_sha256": "18b09ececf8cdb4e0fc8b1c746965828bfc9a144b0e6f0509683c79eb8d7850b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_115.8750",
+      "role": "forcing",
+      "bytes": 1751138,
+      "archive_sha256": "75df50f57e4c51656975ebd320d2cab2e6feb7b561c1c75ec92be89e5fdeb133",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_116.1250",
+      "role": "forcing",
+      "bytes": 1751741,
+      "archive_sha256": "a9e1ab4601a36e146924452fb85165936145d1a704c80e64875cc36f6a91461c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_116.3750",
+      "role": "forcing",
+      "bytes": 1752305,
+      "archive_sha256": "3663fe7f01a8c3c8dc2f14b83aa604dc85c46312e46b9d6cfdaa2bda93d1b74e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_116.6250",
+      "role": "forcing",
+      "bytes": 1752869,
+      "archive_sha256": "3c100ff9df53d59edd13e305051671edf8c7bea1ddd9a0a4ce416efe703e689e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_116.8750",
+      "role": "forcing",
+      "bytes": 1753058,
+      "archive_sha256": "ee408770591bf31d004d2290e7dea375554b8dbda8534806cd11ccc31aeacee9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_117.1250",
+      "role": "forcing",
+      "bytes": 1752674,
+      "archive_sha256": "d3593a83d367b59501174fee929d1744085b9b49b3fe086f70b9a2533b463ccf",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.8750_117.3750",
+      "role": "forcing",
+      "bytes": 1750142,
+      "archive_sha256": "53928787c3a13c62fd0e2b5454bc57f62f907e06f11c9e7dac4d72f888c552af",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_113.1250",
+      "role": "forcing",
+      "bytes": 1734985,
+      "archive_sha256": "fcc3be8c017a9d87881c4ac0ab1cb41c54d5e86f43558b7d3b2d8cdd50fa057c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_113.3750",
+      "role": "forcing",
+      "bytes": 1732363,
+      "archive_sha256": "d2254e36c474710acac515b5070f0690d5e714881f20029c44d11e79bc6d22f9",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1727706,
+      "archive_sha256": "1856416970c1bd480e9ebd23ce2befd0c5714e494aaa055f437e00955cb08da6",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1745576,
+      "archive_sha256": "2e478dde6b806efb42e7e2b32aa66d579b55caca5a3a9c9a66b0f5002ff2df01",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1747951,
+      "archive_sha256": "94018c8c18a678b8004073ba728d1427396d97ae12d4b96cbab54088a0aafd7e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_114.3750",
+      "role": "forcing",
+      "bytes": 1748918,
+      "archive_sha256": "f5cda19e10dfd2b3af9da692b4e6e2a0011ceea4d74d7ee69ff90f194361f3f5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_114.6250",
+      "role": "forcing",
+      "bytes": 1749552,
+      "archive_sha256": "7162f37bb6dc6faba8f34336090c010efd9280daa634ddb1a9bda82d16fe17b1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_114.8750",
+      "role": "forcing",
+      "bytes": 1749827,
+      "archive_sha256": "73f82310a2fa35b0fa74214f50142c3ceb3439ee77d76e91ad72983d34ab22c5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_115.1250",
+      "role": "forcing",
+      "bytes": 1750110,
+      "archive_sha256": "18954e996fac563ee128e568915c9d13012f0b262a2b294143c3e4d6facc7384",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_115.3750",
+      "role": "forcing",
+      "bytes": 1750544,
+      "archive_sha256": "0caeb1c4f8bb6efefdcf36da2ece367709ebc502e44892ff7039ffc74e3b6bdf",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_115.6250",
+      "role": "forcing",
+      "bytes": 1750741,
+      "archive_sha256": "d7e4b06d9766d0e3d7f1548ab91f1d191c712578ee38b1e2bcea77fea58459a4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_115.8750",
+      "role": "forcing",
+      "bytes": 1751074,
+      "archive_sha256": "aecb91c4575dfc6d0ffe10ab79f29e5c3d5ab1c369ffac85a5ab7f8e6a3bc094",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_116.1250",
+      "role": "forcing",
+      "bytes": 1751778,
+      "archive_sha256": "747f7e946721fecfb91948be151da4503cb6cfb61418251837384b760cbad68e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_116.3750",
+      "role": "forcing",
+      "bytes": 1752324,
+      "archive_sha256": "0610f3039f8dcee38f1c2b2daa55b5ece01202a566a86ab22fb1470e3c04e637",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_116.6250",
+      "role": "forcing",
+      "bytes": 1752774,
+      "archive_sha256": "e0fd4ac30eaf10151ef3bb42aeda8fdbb3864a5c25df900694b50adc90a8890e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_116.8750",
+      "role": "forcing",
+      "bytes": 1753024,
+      "archive_sha256": "249f3fb5e0b30e4b9776d46fd03716a755e7ab5e79b8c8cad66ea7cd7375f0bb",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.1250_117.1250",
+      "role": "forcing",
+      "bytes": 1753134,
+      "archive_sha256": "056a7275734dd85bde2fbbb582f2820830652d9065ab247e48bcbd9994b4686e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_112.8750",
+      "role": "forcing",
+      "bytes": 1727807,
+      "archive_sha256": "b26d5f4bf02185d031d952c2c59781220ff132f7c0bf4b333d9ef812a93fb149",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_113.1250",
+      "role": "forcing",
+      "bytes": 1733901,
+      "archive_sha256": "f40d44c6d666e1920ca777f37f9765c5d6696f87dfce6d9055505f9c7b9eb122",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1740764,
+      "archive_sha256": "45ab240d154be34c3f6fcc3751209667dd38db11440ccbf43a936c3773d24a34",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1744659,
+      "archive_sha256": "a4bafe46f6c39cbdece60ad830cf5ffae8f3da85d28ade5d2ff624784de7dfac",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1746877,
+      "archive_sha256": "1dda0900cf383b6780ac4625812c5b3146e77eabb69e05fb695984ace449ce05",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1748400,
+      "archive_sha256": "c72835b2746b439c3b35147e228ba0de376474c2d1d6fd28044ee4cce236e61a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_114.3750",
+      "role": "forcing",
+      "bytes": 1748875,
+      "archive_sha256": "ef3318e2f6fe8c6d1d29c96769b8f2bcc101334e1e28d6169240381f9b1cf0b3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_114.6250",
+      "role": "forcing",
+      "bytes": 1749591,
+      "archive_sha256": "e0a83e3e6ff21a0421d2f6757f41619c9ee57b6ad44034a6139b0ae5eacc075b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_114.8750",
+      "role": "forcing",
+      "bytes": 1749831,
+      "archive_sha256": "262dd8ef7b60f754dc00417b6ee63352f78a4cb5e882ef1469693a06aec65b16",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_115.1250",
+      "role": "forcing",
+      "bytes": 1750149,
+      "archive_sha256": "257d6a13bfb6849440fad2ec36e65511c09854c0408521d474c94cf056375675",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_115.3750",
+      "role": "forcing",
+      "bytes": 1750471,
+      "archive_sha256": "59c99a7335433e6a1ab196b63afbc4c159c1799466eeb094c75b41e33e5d8d9c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_115.6250",
+      "role": "forcing",
+      "bytes": 1750996,
+      "archive_sha256": "34e9abac3ea419b84d2d2e740eb287a5260f76d16da9f8b6c31050b3fc0aab05",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_115.8750",
+      "role": "forcing",
+      "bytes": 1751387,
+      "archive_sha256": "559af5f3259c06a4320c7b65023fa19e8d4f360f9144488af66c80809c9a4476",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_116.1250",
+      "role": "forcing",
+      "bytes": 1751673,
+      "archive_sha256": "de739d7643f46f48a70dd3b4aa97344145a429188c84f2d2f15432aaa7fa726f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_116.3750",
+      "role": "forcing",
+      "bytes": 1752163,
+      "archive_sha256": "62db661fad81953d9d7a028afaf736e0e0a703ab85e7b78bf0f5ead559ed59ff",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.3750_116.6250",
+      "role": "forcing",
+      "bytes": 1752637,
+      "archive_sha256": "09510149b73fcee9a9c772c27557e66c4cb7e92d261835d111022cca716df935",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_111.8750",
+      "role": "forcing",
+      "bytes": 1722822,
+      "archive_sha256": "94ef9be46a011e94fb233b90f418123f04300179fe1fb6116d327f813c9b7f22",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.1250",
+      "role": "forcing",
+      "bytes": 1722893,
+      "archive_sha256": "645788fb2bbf5a3b3ac5f2abb435641ddf25a7670d3a99561ef78bb0e46f8d8f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.3750",
+      "role": "forcing",
+      "bytes": 1723085,
+      "archive_sha256": "f94d180938f5ce005a68384f85d74781d05a99972516e40955e004012be7ccd4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.6250",
+      "role": "forcing",
+      "bytes": 1723075,
+      "archive_sha256": "2774aefdffa416ee1d754bcef1507c1136fdc9e658f92c03292418db9cd0cb74",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.8750",
+      "role": "forcing",
+      "bytes": 1730369,
+      "archive_sha256": "034af52ab2be1518e79f093bc26ca6265eac74123298b82be87cfecc9435a564",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_113.1250",
+      "role": "forcing",
+      "bytes": 1739121,
+      "archive_sha256": "4ebbfdc3a25f0a8ec233106749800c980a9fb2cc9249ae1b5b0fdc62f60b6d7e",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_113.3750",
+      "role": "forcing",
+      "bytes": 1745178,
+      "archive_sha256": "00467529782d2969bf5176fb7519fd96bc609ff122dee43cff67a37affc01861",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1746935,
+      "archive_sha256": "86fd7684bedab9a690db4fd7bd757b6405e7786244591e2d466051c5afae2a60",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1747999,
+      "archive_sha256": "5801a920aaa6b73dbadd85e47445ffab38830b161576e838f64fe6a1281cd079",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.1250",
+      "role": "forcing",
+      "bytes": 1748768,
+      "archive_sha256": "642f0ee6b8ee9608bd121b0fbc9b50276977b735d82db9fcda596c8d7c80b694",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1749360,
+      "archive_sha256": "13b5c51d57ef93ecc66dff33bdef47fd6b94aec61689c870045b56854d375325",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1749415,
+      "archive_sha256": "053d0657c58e767184ee81f75856916652a6d7c15c48c99dfa24e975d22c4a7b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.8750",
+      "role": "forcing",
+      "bytes": 1749650,
+      "archive_sha256": "e2d4d033b7808b91aea1f181503d59de8b74d84e07bdca9bc796755650c1cfbc",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_115.1250",
+      "role": "forcing",
+      "bytes": 1750185,
+      "archive_sha256": "02d58d2f7d9d1d5f626bc13339be9b4fb658f9519a9203c6a724bbd8cbe5d8cb",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_115.3750",
+      "role": "forcing",
+      "bytes": 1750673,
+      "archive_sha256": "6253635cce5e6f3e32128e587656aacbbec7db9bfd252dede3969440360b5c07",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_115.6250",
+      "role": "forcing",
+      "bytes": 1751003,
+      "archive_sha256": "5a1753edd6ad0254f113a056c65751c02514fb1eac5979591cb4f0cbf5b242cf",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_115.8750",
+      "role": "forcing",
+      "bytes": 1751343,
+      "archive_sha256": "8a5032313d933589451c594070c0d39119948ef5e26b7bd858b9f616fa0586c1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_116.1250",
+      "role": "forcing",
+      "bytes": 1751649,
+      "archive_sha256": "d296f7b1651f520962ddbfe9956a7ad3a236ae9410678433b10e32120e17e8d3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_116.3750",
+      "role": "forcing",
+      "bytes": 1752219,
+      "archive_sha256": "3bb6b28ca0141eb8270dc2d242d2d217f571db56016553bff5ea22c12b0bd23b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_111.8750",
+      "role": "forcing",
+      "bytes": 1722896,
+      "archive_sha256": "ff441819bced3f82a113aed8ff5a071836bce817ed19ea783b917c7512e88be4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.1250",
+      "role": "forcing",
+      "bytes": 1723093,
+      "archive_sha256": "cd3e1af8c869087a7619ebfc7e91afff92adabc41b69631b6aaa1ffbe1dc89ba",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.3750",
+      "role": "forcing",
+      "bytes": 1723227,
+      "archive_sha256": "e9c0f2c5c13ece6d6f5dda060c34155e7c55adf5fa469efd690366877ffbc855",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.6250",
+      "role": "forcing",
+      "bytes": 1723197,
+      "archive_sha256": "fc0e1e835942e5988a1f795a8756716eaa8fcba70b989d883709652e8714274b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.8750",
+      "role": "forcing",
+      "bytes": 1729620,
+      "archive_sha256": "ed93fb25f22d8d2e454d872bacc4476cc6de2f419ef3fdc725251cd9d109c234",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.1250",
+      "role": "forcing",
+      "bytes": 1741396,
+      "archive_sha256": "2870cfac04ed8629a9a923cbffdd688d70e6d856aa041810f10614a1a98cc1cf",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.3750",
+      "role": "forcing",
+      "bytes": 1743018,
+      "archive_sha256": "438a62fd5c8f6da560d973b662f7cc0844850f728f5f55964e9f2b5abdac8307",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1746207,
+      "archive_sha256": "3682fa2c4f099ddea0a57f774c545bd57783d427dfa9024f8df223323c7d1304",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1747886,
+      "archive_sha256": "55c233413b593c231f92abe4cbf347c499ca4f09433e0c885d8020c6dbc10875",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1748840,
+      "archive_sha256": "f6ba7bb5dbe365383f09541f618d66b3157881968dd494092ea14d712d0ee112",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1748981,
+      "archive_sha256": "bcecb9ac4eea3cd1beefea632d676bd084d54378d2b109fc5c0fd80e18e6714a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.6250",
+      "role": "forcing",
+      "bytes": 1749249,
+      "archive_sha256": "69d9cc7d9e4bc8bca2a60ef8c9bfae978b80448766dffb72e8ea696d8eacd93d",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.8750",
+      "role": "forcing",
+      "bytes": 1749646,
+      "archive_sha256": "252b192870b8edd7f86ea6b11ed34a3697042127592c10c8646060390d0152e7",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_115.1250",
+      "role": "forcing",
+      "bytes": 1750151,
+      "archive_sha256": "155402e1cea9d055a33416470025250bb1e39903a959dd2e81bb8e5308b0ea6a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_115.3750",
+      "role": "forcing",
+      "bytes": 1750590,
+      "archive_sha256": "86f04afa9699f0106f04d811809c92dd8517f581fd5c3b525ac8e31c10232915",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_115.6250",
+      "role": "forcing",
+      "bytes": 1750991,
+      "archive_sha256": "6a01d5c1107372d0cb189677f4b0c67e13145a22011890a69dd3dca5787e2756",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_115.8750",
+      "role": "forcing",
+      "bytes": 1751304,
+      "archive_sha256": "f2dfd60a7b96cc4ffb5d433c7bda7566b46a76aab63ad4f53a202a9a0bcd64e3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_116.1250",
+      "role": "forcing",
+      "bytes": 1751672,
+      "archive_sha256": "c3816733756a5ae4117835f73b0c0af8ee341510d3f4d0a89839b702bf1c6e96",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.1250",
+      "role": "forcing",
+      "bytes": 1723228,
+      "archive_sha256": "d468036a949135801eeb274fec1e8cb9d69e2b525806183eff84e84c43a9c144",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.3750",
+      "role": "forcing",
+      "bytes": 1723253,
+      "archive_sha256": "237305b5d4ecb33c51cf897a4e1ef1f4d228270b2de2588d8594b82529f456c3",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.6250",
+      "role": "forcing",
+      "bytes": 1723336,
+      "archive_sha256": "33555d71f8c14e82388a681ad5eaaebcd83bc2424f937dac4a2d6b6955fbd372",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.8750",
+      "role": "forcing",
+      "bytes": 1725287,
+      "archive_sha256": "f7cea17619edc863cb2118e501c66e799002ee3e6be521cccdbeb201ca4b7d47",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.1250",
+      "role": "forcing",
+      "bytes": 1724013,
+      "archive_sha256": "e134365c6044a8cde8768c56d537ba74c9b4fc560c030b7539ea04a83ac0157d",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.3750",
+      "role": "forcing",
+      "bytes": 1737453,
+      "archive_sha256": "49d96b3bbc8e64fdb117de56916f0fdd133c62d2e22ca7680638e7c472cf7e96",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1742651,
+      "archive_sha256": "84b45059d98a3e17ba52258bd48c2c7ea49b1013840d194a37ef3929fa68a472",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1746378,
+      "archive_sha256": "d2629e0a8e927be4a13b748e6e7e05bad82142127fa06a10e93ac2ecf38bb241",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1748019,
+      "archive_sha256": "05c9a3751906a1f7bc23308e99203578d7d5b8cd08c83fe812a88d5cb14894e1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_114.3750",
+      "role": "forcing",
+      "bytes": 1748621,
+      "archive_sha256": "126ab8d0b1b93c8bd20844f31f6ee60efd30f53413449137972c62f7025c36df",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_114.6250",
+      "role": "forcing",
+      "bytes": 1748893,
+      "archive_sha256": "62ef90dde3ff590941f380ea9e75aa245034cb3dbd99d1150e3e85be2a949e2b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_114.8750",
+      "role": "forcing",
+      "bytes": 1749399,
+      "archive_sha256": "ea5d7b62115ec7721a4021b4c09c120a9fa2b20ab04911b133d4ef3d66c96350",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_115.1250",
+      "role": "forcing",
+      "bytes": 1749721,
+      "archive_sha256": "fe439b9e85db6ea1510b409c4a638429ae4e81be1734af462641b3af4128ad22",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_115.3750",
+      "role": "forcing",
+      "bytes": 1749986,
+      "archive_sha256": "e114112d76ed9cb48790c203efd144e808f0c6d2d30e606e0ec818b7238da08f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_115.6250",
+      "role": "forcing",
+      "bytes": 1750448,
+      "archive_sha256": "b0d4ba8c3ca3d521ce459867035bbb55bcaac9bc8f7cd848f8e14f17b7981d20",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_112.3750",
+      "role": "forcing",
+      "bytes": 1723692,
+      "archive_sha256": "be8975defce47f1bd6c27663a7b11a0fc1c3ec4db0264248eab21a9f698ac72f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_112.6250",
+      "role": "forcing",
+      "bytes": 1723293,
+      "archive_sha256": "d5eb273e9d6dfcbbb48723d85e7a5d07239a4ea05f2fc52b526975c9a0fd13a6",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_112.8750",
+      "role": "forcing",
+      "bytes": 1723376,
+      "archive_sha256": "b075d695fcf4ec2a8ad83d678c7be235de8c062cc5681af7ce9f385f3602b100",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.1250",
+      "role": "forcing",
+      "bytes": 1723511,
+      "archive_sha256": "2a98d05c67471452ce07947359f5cb5839c850df206a1f61bb04192b8820c592",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1726097,
+      "archive_sha256": "e8efa48a3ef79d2ad8b36cda40d003968c358bd5b722f3791278f7f18c67510a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1737896,
+      "archive_sha256": "c7f5205c17dc9231c05d26e55a85f70c427dbf86ef280529e7cadc8518d9f846",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1743687,
+      "archive_sha256": "ebb246c3c73b3c6ddf45a3b2f33c1ef97f1855025d361fc1a4a0b36b6f0fd933",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1747116,
+      "archive_sha256": "b0ee45df0439c52bdf2a21992ddee0f0fb2009ebd07079a75b59d6a7d8fbc822",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_114.3750",
+      "role": "forcing",
+      "bytes": 1748201,
+      "archive_sha256": "aad036b2d00a4c5d12b59aaf7fbdeff09b6b469a9bbf855649a87e7420494de4",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_114.6250",
+      "role": "forcing",
+      "bytes": 1748777,
+      "archive_sha256": "f046cdb42efbc7176e2f56c3f0b84f9e6e5a6b8efe49148450a055301ef05543",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_114.8750",
+      "role": "forcing",
+      "bytes": 1749120,
+      "archive_sha256": "a995a592c728fad281db8bf22dcdc52daf0dcab7892b11638c01bcfb34f57935",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_115.1250",
+      "role": "forcing",
+      "bytes": 1749309,
+      "archive_sha256": "d952e1d1ec723a15338805b2365c29a3b37b99f73e31b92e576ec2ac9b2eb48d",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_115.3750",
+      "role": "forcing",
+      "bytes": 1749420,
+      "archive_sha256": "025ca394895009cbde45219a4a7629b914295f2369be124269d6450991093a11",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_112.8750",
+      "role": "forcing",
+      "bytes": 1724401,
+      "archive_sha256": "1dc921bfb4ef193c851d6811945385f3ebb09d9598101977a749aee6ae5b5174",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.1250",
+      "role": "forcing",
+      "bytes": 1723809,
+      "archive_sha256": "5607137634a95035a3bdb60e31305e86a6071eda97c25577b936ae8a676773d8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.3750",
+      "role": "forcing",
+      "bytes": 1724442,
+      "archive_sha256": "b039ea1e877268df1443e0fe506d1d5d6a51ba1d9891d8cf2c9a9bb22fb49d3a",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1736456,
+      "archive_sha256": "4529963eafd4e5307f8ebb9211111d7edf91486bd747ef8a2ca9caa0b755d577",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1743050,
+      "archive_sha256": "a05d2f19c5e7c46e05acdf38d5c0aecf709658dfc9b93e83405b86e674e9da73",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_114.1250",
+      "role": "forcing",
+      "bytes": 1746861,
+      "archive_sha256": "35b19f1b79ef1636d7b612dc05a31131f0a9e7ffc6ad9790dd68660ff5adee68",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1747754,
+      "archive_sha256": "d75835a8aae0b9845c402d98394eaabeda097c7f33f25dfa6ae2d772634a16e7",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1748393,
+      "archive_sha256": "fea78bb259c4a0802e0bb0cb3558cb0ceb27497a16ac4bef2821817a76df202f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_114.8750",
+      "role": "forcing",
+      "bytes": 1748663,
+      "archive_sha256": "6e5bb20d287bb2367c8ff401c494de72b434cede7489531626b1f1be799493f2",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_115.1250",
+      "role": "forcing",
+      "bytes": 1748623,
+      "archive_sha256": "462aeb697f426443d31a578f4d97b90e60add166eacc7977a59716b318905b1f",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_113.3750",
+      "role": "forcing",
+      "bytes": 1739288,
+      "archive_sha256": "de8d9d21b2f8b0dc44f840eec7852fb3133d5f16ddaeac42c82f1526c999e994",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1744448,
+      "archive_sha256": "1964804e58669339124cbddabbc0a57c4ad3959270f4ae3f5eb33c46bb4c8cba",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1745673,
+      "archive_sha256": "dec17fc4809747d7ff077a6fc98969786ce8c69cf5ddd2dfd792818cb7016a85",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1746411,
+      "archive_sha256": "6c3695d194eb27b73b814e3887b592f861f39b7eda7cf5158d50760dcac9dbf1",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1747232,
+      "archive_sha256": "2c8b40de123cfbe7eaf037f0fafa375ff971f19c26382250c244f3aa78355ff5",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_114.6250",
+      "role": "forcing",
+      "bytes": 1747887,
+      "archive_sha256": "a1f781945a6a34a9a9f1c64b483bfc2dd89d521986d6e8d000492f0bd12f0e3c",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_114.8750",
+      "role": "forcing",
+      "bytes": 1747974,
+      "archive_sha256": "14db8e89a017ee2a9b755d76ee0426fdc24a74f03547e234450e05a652cdc786",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_115.1250",
+      "role": "forcing",
+      "bytes": 1748385,
+      "archive_sha256": "7427ed8094c561abfe5baa20fbb0369a673410c0896f7dd0be30687862267598",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/global_param_bengbu_1980-1990_025deg.txt",
+      "role": "global",
+      "bytes": 3415,
+      "archive_sha256": "e937478fbddc50ea711f115fb6b5cd2b9d3296b9f73abce765ca8b541b0fb4b8",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/soil/SOIL_PARAM_COMPLETE.txt",
+      "role": "soil",
+      "bytes": 68446,
+      "archive_sha256": "ef7d571e83def16bc457c8aad61ade9a519843ce1aea452a34550a277cd54399",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/bengbu_1980-1990_025deg/vic_temp/veg/vic_veg_param_final.txt",
+      "role": "vegetation",
+      "bytes": 80978,
+      "archive_sha256": "a5a8bdf4c2e7a0917de08c4d0b6dc8baaccda16b7eae17868860c5b4bcc7346b",
+      "station": "BB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/JJJ_direc.txt",
+      "role": "routing_direc.txt",
+      "bytes": 121,
+      "archive_sha256": "335e115034102b7b303053dae9e9e751f912cd04b27921214b1a254a90002afd",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/JJJ_frac.txt",
+      "role": "routing_frac.txt",
+      "bytes": 137,
+      "archive_sha256": "653c641e48f62e3a2b374b8f6b85af112bbd358c690986ba725e38ae234adc22",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/JJJ_staloc.txt",
+      "role": "routing_staloc.txt",
+      "bytes": 21,
+      "archive_sha256": "76f38dcf389db719442f539bbe9e9791d8a0400fc980df08a58b582148a61222",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/JJJ_xmask.txt",
+      "role": "routing_xmask.txt",
+      "bytes": 135,
+      "archive_sha256": "a53c7a669a1b079f771fd940ae288ea16cd0826dc20fe4ed6406cd7bbdf861ec",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/UH.all",
+      "role": "routing_UH.all",
+      "bytes": 146,
+      "archive_sha256": "0e20de00357cba7a45ba0574833cc61bebe1228a93d7ad9fd1b064d18248910e",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/routing_param/rout_global.txt",
+      "role": "routing_global",
+      "bytes": 506,
+      "archive_sha256": "ac1c275d840ab526b110ecafd8548c8cee99b5173766eca59ff5c02da2934022",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.3750",
+      "role": "forcing",
+      "bytes": 1722717,
+      "archive_sha256": "cda7ad2b0f4b98c3f1e5005c7061889d225e036c28fed9abacc05adb03072dd8",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.3750",
+      "role": "forcing",
+      "bytes": 1741886,
+      "archive_sha256": "2db77172ef1a52052f73fd3d8a9532f9ee752999a8afe8f98c4cf8a54c30210e",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.6250",
+      "role": "forcing",
+      "bytes": 1732344,
+      "archive_sha256": "50eaaf40e15dbbc5666e03d0e82376aba28135043c17fe93e275048595a34762",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.6250",
+      "role": "forcing",
+      "bytes": 1749006,
+      "archive_sha256": "ce74b69c5cd93778420caca488400c3790c048a9fcb05b8d89fe5ff28d952712",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/global_param_jiangjiaji_1980-1990_025deg.txt",
+      "role": "global",
+      "bytes": 3431,
+      "archive_sha256": "159d18a38b17f29259dcf30d13e4a366294c224ed14c20daec8dfdb204c7910d",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/soil/SOIL_PARAM_COMPLETE.txt",
+      "role": "soil",
+      "bytes": 1215,
+      "archive_sha256": "178c3e29fb7462e92bc507fbab921dab79c6afc3f63bdb98b75d14b956ce5948",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/jiangjiaji_1980-1990_025deg/vic_temp/veg/vic_veg_param_final.txt",
+      "role": "vegetation",
+      "bytes": 1780,
+      "archive_sha256": "246bdcaf4171a28faeb0e6ead480bd87e085362e05b94585dcbffe5e3adae3ef",
+      "station": "JJJ"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/UH.all",
+      "role": "routing_UH.all",
+      "bytes": 146,
+      "archive_sha256": "0e20de00357cba7a45ba0574833cc61bebe1228a93d7ad9fd1b064d18248910e",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/WJB_direc.txt",
+      "role": "routing_direc.txt",
+      "bytes": 199,
+      "archive_sha256": "f437c4edf7a6bfcc27ee4d55655d998d925c3a603f0ea959ca7cfc4e467ec312",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/WJB_frac.txt",
+      "role": "routing_frac.txt",
+      "bytes": 332,
+      "archive_sha256": "c75b86dd0a3ae1545a56d6a7da03f72f71d61b8061cf709474c6e70932e48bba",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/WJB_staloc.txt",
+      "role": "routing_staloc.txt",
+      "bytes": 21,
+      "archive_sha256": "d2c0db99b32e8b7cdf2e4e8d1dd6dbf60d3bd24204407af8945504c07dc2507e",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/WJB_xmask.txt",
+      "role": "routing_xmask.txt",
+      "bytes": 309,
+      "archive_sha256": "665e009885c5784450f9843eb332e0dce8e9370459283c516b08e30b3be33684",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/routing_param/rout_global.txt",
+      "role": "routing_global",
+      "bytes": 506,
+      "archive_sha256": "0dc6b5c3cd355db33091dba61630d87b943b9e34b4426398c39d0e76c8a5403b",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1730743,
+      "archive_sha256": "e753dc4e016a40393fba9e7783d34af54dcdba62de97667567c8595c8bf7bac9",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1723391,
+      "archive_sha256": "60df0c25d250b0793976e9833c16b29a70d33ae094ddf4df7efa3df8c4ea0b55",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.8750",
+      "role": "forcing",
+      "bytes": 1724842,
+      "archive_sha256": "0200a6070f170d8ce8338ca770b6570b66e8b2630ab8cf10df8c81d28b0b5cfd",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_115.1250",
+      "role": "forcing",
+      "bytes": 1722156,
+      "archive_sha256": "78e63b37dc8e66fc2b6fd2f611f9e392bc9d909e62d008fb1e9c8e314fa6ee82",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1722666,
+      "archive_sha256": "e3604a4b4ed3d79d8a1be7500a467cf2039d17b4308b113c86c18b97347ccbe3",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1723930,
+      "archive_sha256": "9b1367d7f3b722d5694aba32068c18bb817acf391dbcaa0b057a2e23c2284858",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1734474,
+      "archive_sha256": "3ac8e7116290613627a272f69ff9fbcdfa14eedbef67fed6417e91cabd32f7c3",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.6250",
+      "role": "forcing",
+      "bytes": 1741347,
+      "archive_sha256": "0662c90076e24d82ff3a686cf7bd3b18edeac1679a958b6b688c3e4d5124b71c",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.8750",
+      "role": "forcing",
+      "bytes": 1745916,
+      "archive_sha256": "f8afe4726dded860832f615f17f6e79634ca0c3d5ee48a94c2bcf0a379ccd37e",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_115.1250",
+      "role": "forcing",
+      "bytes": 1743470,
+      "archive_sha256": "74baf3cff30c5b123461a5bce0088be5a6dce25b14407186ebaddf5922cf8c87",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1722584,
+      "archive_sha256": "80fc42d90b1c273919affd55ec2447834031dd76dd088d9b39f07230121d90c3",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1731247,
+      "archive_sha256": "ef8c825885db236e5c9d20d0c29857c1d05ce061d37e60a78ad2b0126bb6e3f1",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1743295,
+      "archive_sha256": "225c50df7e165eca3b9223295e125c0707c82c92c1867653ea7ef8323dc347f4",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.3750",
+      "role": "forcing",
+      "bytes": 1746063,
+      "archive_sha256": "06303e911e1b07381d5a96882374816da463972d933521425d0e1b3331edb2cd",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.6250",
+      "role": "forcing",
+      "bytes": 1747363,
+      "archive_sha256": "75f2df7e23303a3469b22684c682ee68d3f147ae4e307927d9f85bbeb8dd30f6",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.8750",
+      "role": "forcing",
+      "bytes": 1747886,
+      "archive_sha256": "7bf8fc9579bc6f95595d65d859e816c8e99a2ca8149c740b3a986317655d312d",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.1250",
+      "role": "forcing",
+      "bytes": 1748493,
+      "archive_sha256": "52d96d1ebed60ffefd7692aca675fcfe2a74de9c93cd548e3633c8b145c18a2f",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_115.3750",
+      "role": "forcing",
+      "bytes": 1748440,
+      "archive_sha256": "0f30984c4eebf89bfcce09a7baf0c8aec60e864205df3d688eb3c0b4ebb64530",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1724671,
+      "archive_sha256": "170a8f69c18878d03d69395e902aaa19194f8d8a41703b71182e643432cc316e",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1733850,
+      "archive_sha256": "161d1d3dcab4564be15f812e58331269416d5715eda45848a88b18e4b3b68cd9",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1741421,
+      "archive_sha256": "27867e5e1c687652b8354d15cc35d2946c7cf2df551cd2c880926097833454a4",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1745652,
+      "archive_sha256": "2658db50f34c4ac6b7a1b18c0f9dd7cfa6df85abe3ce02b21265d7074ad386f8",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.3750",
+      "role": "forcing",
+      "bytes": 1747245,
+      "archive_sha256": "fe3b47c110b5fd87d655d824f17b3bf60cdbd48ba9a69a1c7da066b518f36031",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.6250",
+      "role": "forcing",
+      "bytes": 1748525,
+      "archive_sha256": "83a797ad63b9fd303b984087e7f9b3d62a133de9639075a5d9aa4690e1c2b1ea",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.8750",
+      "role": "forcing",
+      "bytes": 1749254,
+      "archive_sha256": "54d40601c943ac56a130eb8994b6dd546c9576a5446c1b225b60701a771507c4",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.1250",
+      "role": "forcing",
+      "bytes": 1750412,
+      "archive_sha256": "87ec1c3b55844fd038b418d2f681f70e20bcf9254fe0f092b0ef41df0e8b4873",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_115.3750",
+      "role": "forcing",
+      "bytes": 1750652,
+      "archive_sha256": "3b04910a68a9d7f1060a3792c3d79ac15385277db028e4534452685f8a54146e",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1727142,
+      "archive_sha256": "b81f073053b762d494b2deea369f8f3dd986ed98d9245e821d6cc829e344c179",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/global_param_wangjiaba_1980-1990_025deg.txt",
+      "role": "global",
+      "bytes": 3427,
+      "archive_sha256": "db29d14b157be0baa59721c382e1acb9c89579c310f759d76a2e95edfe38a7e7",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/soil/SOIL_PARAM_COMPLETE.txt",
+      "role": "soil",
+      "bytes": 8547,
+      "archive_sha256": "0a98ba71522567c46971db3e416c76f7281061d10270832fca7009e4c88dd67f",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/wangjiaba_1980-1990_025deg/vic_temp/veg/vic_veg_param_final.txt",
+      "role": "vegetation",
+      "bytes": 10255,
+      "archive_sha256": "a929e613a4692c43e3967ec696a81a31623393ddca7cfd91496629010795bb0a",
+      "station": "WJB"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/UH.all",
+      "role": "routing_UH.all",
+      "bytes": 146,
+      "archive_sha256": "0e20de00357cba7a45ba0574833cc61bebe1228a93d7ad9fd1b064d18248910e",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/XX_direc.txt",
+      "role": "routing_direc.txt",
+      "bytes": 169,
+      "archive_sha256": "82d1884a6709b8755fd294df099a005aadbfd509894c071f0fb998e61b16a3ea",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/XX_frac.txt",
+      "role": "routing_frac.txt",
+      "bytes": 257,
+      "archive_sha256": "9dff035ef4fd104ee7f4e3c50e02958788c8cefe7b3bab6643665cef07b1956b",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/XX_staloc.txt",
+      "role": "routing_staloc.txt",
+      "bytes": 20,
+      "archive_sha256": "45dc5b0212e453834498e78f3e3663b90b8bdda3bff5a1c7374b552857e5d13d",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/XX_xmask.txt",
+      "role": "routing_xmask.txt",
+      "bytes": 231,
+      "archive_sha256": "f4e014d0e6ea5ffb65746f24b52c552c2695a4dd2a40e1c6bff73ebc66d6cc99",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/routing_param/rout_global.txt",
+      "role": "routing_global",
+      "bytes": 501,
+      "archive_sha256": "3173a811aaa3cf1cea4a621819166e3453e7a386964ad83be1a80001a9f62959",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1730743,
+      "archive_sha256": "e753dc4e016a40393fba9e7783d34af54dcdba62de97667567c8595c8bf7bac9",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.6250_114.6250",
+      "role": "forcing",
+      "bytes": 1723391,
+      "archive_sha256": "60df0c25d250b0793976e9833c16b29a70d33ae094ddf4df7efa3df8c4ea0b55",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1722666,
+      "archive_sha256": "e3604a4b4ed3d79d8a1be7500a467cf2039d17b4308b113c86c18b97347ccbe3",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1723930,
+      "archive_sha256": "9b1367d7f3b722d5694aba32068c18bb817acf391dbcaa0b057a2e23c2284858",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_31.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1734474,
+      "archive_sha256": "3ac8e7116290613627a272f69ff9fbcdfa14eedbef67fed6417e91cabd32f7c3",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1722584,
+      "archive_sha256": "80fc42d90b1c273919affd55ec2447834031dd76dd088d9b39f07230121d90c3",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1731247,
+      "archive_sha256": "ef8c825885db236e5c9d20d0c29857c1d05ce061d37e60a78ad2b0126bb6e3f1",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1743295,
+      "archive_sha256": "225c50df7e165eca3b9223295e125c0707c82c92c1867653ea7ef8323dc347f4",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.3750",
+      "role": "forcing",
+      "bytes": 1746063,
+      "archive_sha256": "06303e911e1b07381d5a96882374816da463972d933521425d0e1b3331edb2cd",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.1250_114.6250",
+      "role": "forcing",
+      "bytes": 1747363,
+      "archive_sha256": "75f2df7e23303a3469b22684c682ee68d3f147ae4e307927d9f85bbeb8dd30f6",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1724671,
+      "archive_sha256": "170a8f69c18878d03d69395e902aaa19194f8d8a41703b71182e643432cc316e",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1733850,
+      "archive_sha256": "161d1d3dcab4564be15f812e58331269416d5715eda45848a88b18e4b3b68cd9",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1741421,
+      "archive_sha256": "27867e5e1c687652b8354d15cc35d2946c7cf2df551cd2c880926097833454a4",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1745652,
+      "archive_sha256": "2658db50f34c4ac6b7a1b18c0f9dd7cfa6df85abe3ce02b21265d7074ad386f8",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.3750_114.3750",
+      "role": "forcing",
+      "bytes": 1747245,
+      "archive_sha256": "fe3b47c110b5fd87d655d824f17b3bf60cdbd48ba9a69a1c7da066b518f36031",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_32.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1727142,
+      "archive_sha256": "b81f073053b762d494b2deea369f8f3dd986ed98d9245e821d6cc829e344c179",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/global_param_xixian_1980-1990_025deg.txt",
+      "role": "global",
+      "bytes": 3415,
+      "archive_sha256": "4642e141c2341efbd0dfc10f5b2e02fb1c0530de5cb14d040421f00ca37f0f7d",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/soil/SOIL_PARAM_COMPLETE.txt",
+      "role": "soil",
+      "bytes": 4861,
+      "archive_sha256": "015d38f8efc3e394ffa5c2268ed4656a6f26aca1f1c3dd3fce07d6446575743a",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/xixian_1980-1990_025deg/vic_temp/veg/vic_veg_param_final.txt",
+      "role": "vegetation",
+      "bytes": 6785,
+      "archive_sha256": "77f99910592c0c87d64fae1ea713f79bdda8a344fda4f1460c468d22d96c7c16",
+      "station": "XX"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/UH.all",
+      "role": "routing_UH.all",
+      "bytes": 146,
+      "archive_sha256": "0e20de00357cba7a45ba0574833cc61bebe1228a93d7ad9fd1b064d18248910e",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/ZK_direc.txt",
+      "role": "routing_direc.txt",
+      "bytes": 229,
+      "archive_sha256": "6617a764585163784d8273d2fb58b0ac904a63dac753292f8a34397f88cebafa",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/ZK_frac.txt",
+      "role": "routing_frac.txt",
+      "bytes": 407,
+      "archive_sha256": "c523aaaee5f903f5f782d0f198c03fcc081b0fdc8e98d1a6b2b76c578edae45c",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/ZK_staloc.txt",
+      "role": "routing_staloc.txt",
+      "bytes": 22,
+      "archive_sha256": "7760e08ebbd5ab16ccfbc761319ded9354ae52a46241efad7310a5f1465b603f",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/ZK_xmask.txt",
+      "role": "routing_xmask.txt",
+      "bytes": 359,
+      "archive_sha256": "ed889393573d15d0e9f84a4ba3ee34b3397c0e0b4fa60dcd963b1a38a802b996",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/routing_param/rout_global.txt",
+      "role": "routing_global",
+      "bytes": 501,
+      "archive_sha256": "0f1750549ab40cee9baf3840dc7d1c753c8957138fdeb19bed8974dba1bd1bce",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.6250",
+      "role": "forcing",
+      "bytes": 1723075,
+      "archive_sha256": "2774aefdffa416ee1d754bcef1507c1136fdc9e658f92c03292418db9cd0cb74",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_112.8750",
+      "role": "forcing",
+      "bytes": 1730369,
+      "archive_sha256": "034af52ab2be1518e79f093bc26ca6265eac74123298b82be87cfecc9435a564",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1747999,
+      "archive_sha256": "5801a920aaa6b73dbadd85e47445ffab38830b161576e838f64fe6a1281cd079",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.1250",
+      "role": "forcing",
+      "bytes": 1748768,
+      "archive_sha256": "642f0ee6b8ee9608bd121b0fbc9b50276977b735d82db9fcda596c8d7c80b694",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.6250_114.3750",
+      "role": "forcing",
+      "bytes": 1749360,
+      "archive_sha256": "13b5c51d57ef93ecc66dff33bdef47fd6b94aec61689c870045b56854d375325",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.1250",
+      "role": "forcing",
+      "bytes": 1723093,
+      "archive_sha256": "cd3e1af8c869087a7619ebfc7e91afff92adabc41b69631b6aaa1ffbe1dc89ba",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.3750",
+      "role": "forcing",
+      "bytes": 1723227,
+      "archive_sha256": "e9c0f2c5c13ece6d6f5dda060c34155e7c55adf5fa469efd690366877ffbc855",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.6250",
+      "role": "forcing",
+      "bytes": 1723197,
+      "archive_sha256": "fc0e1e835942e5988a1f795a8756716eaa8fcba70b989d883709652e8714274b",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_112.8750",
+      "role": "forcing",
+      "bytes": 1729620,
+      "archive_sha256": "ed93fb25f22d8d2e454d872bacc4476cc6de2f419ef3fdc725251cd9d109c234",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.1250",
+      "role": "forcing",
+      "bytes": 1741396,
+      "archive_sha256": "2870cfac04ed8629a9a923cbffdd688d70e6d856aa041810f10614a1a98cc1cf",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.3750",
+      "role": "forcing",
+      "bytes": 1743018,
+      "archive_sha256": "438a62fd5c8f6da560d973b662f7cc0844850f728f5f55964e9f2b5abdac8307",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1746207,
+      "archive_sha256": "3682fa2c4f099ddea0a57f774c545bd57783d427dfa9024f8df223323c7d1304",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_113.8750",
+      "role": "forcing",
+      "bytes": 1747886,
+      "archive_sha256": "55c233413b593c231f92abe4cbf347c499ca4f09433e0c885d8020c6dbc10875",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.1250",
+      "role": "forcing",
+      "bytes": 1748840,
+      "archive_sha256": "f6ba7bb5dbe365383f09541f618d66b3157881968dd494092ea14d712d0ee112",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_33.8750_114.3750",
+      "role": "forcing",
+      "bytes": 1748981,
+      "archive_sha256": "bcecb9ac4eea3cd1beefea632d676bd084d54378d2b109fc5c0fd80e18e6714a",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.3750",
+      "role": "forcing",
+      "bytes": 1723253,
+      "archive_sha256": "237305b5d4ecb33c51cf897a4e1ef1f4d228270b2de2588d8594b82529f456c3",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.6250",
+      "role": "forcing",
+      "bytes": 1723336,
+      "archive_sha256": "33555d71f8c14e82388a681ad5eaaebcd83bc2424f937dac4a2d6b6955fbd372",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_112.8750",
+      "role": "forcing",
+      "bytes": 1725287,
+      "archive_sha256": "f7cea17619edc863cb2118e501c66e799002ee3e6be521cccdbeb201ca4b7d47",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.1250",
+      "role": "forcing",
+      "bytes": 1724013,
+      "archive_sha256": "e134365c6044a8cde8768c56d537ba74c9b4fc560c030b7539ea04a83ac0157d",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.3750",
+      "role": "forcing",
+      "bytes": 1737453,
+      "archive_sha256": "49d96b3bbc8e64fdb117de56916f0fdd133c62d2e22ca7680638e7c472cf7e96",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.6250",
+      "role": "forcing",
+      "bytes": 1742651,
+      "archive_sha256": "84b45059d98a3e17ba52258bd48c2c7ea49b1013840d194a37ef3929fa68a472",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_113.8750",
+      "role": "forcing",
+      "bytes": 1746378,
+      "archive_sha256": "d2629e0a8e927be4a13b748e6e7e05bad82142127fa06a10e93ac2ecf38bb241",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.1250_114.1250",
+      "role": "forcing",
+      "bytes": 1748019,
+      "archive_sha256": "05c9a3751906a1f7bc23308e99203578d7d5b8cd08c83fe812a88d5cb14894e1",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_112.8750",
+      "role": "forcing",
+      "bytes": 1723376,
+      "archive_sha256": "b075d695fcf4ec2a8ad83d678c7be235de8c062cc5681af7ce9f385f3602b100",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.1250",
+      "role": "forcing",
+      "bytes": 1723511,
+      "archive_sha256": "2a98d05c67471452ce07947359f5cb5839c850df206a1f61bb04192b8820c592",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.3750",
+      "role": "forcing",
+      "bytes": 1726097,
+      "archive_sha256": "e8efa48a3ef79d2ad8b36cda40d003968c358bd5b722f3791278f7f18c67510a",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.6250",
+      "role": "forcing",
+      "bytes": 1737896,
+      "archive_sha256": "c7f5205c17dc9231c05d26e55a85f70c427dbf86ef280529e7cadc8518d9f846",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_113.8750",
+      "role": "forcing",
+      "bytes": 1743687,
+      "archive_sha256": "ebb246c3c73b3c6ddf45a3b2f33c1ef97f1855025d361fc1a4a0b36b6f0fd933",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.3750_114.1250",
+      "role": "forcing",
+      "bytes": 1747116,
+      "archive_sha256": "b0ee45df0439c52bdf2a21992ddee0f0fb2009ebd07079a75b59d6a7d8fbc822",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.6250",
+      "role": "forcing",
+      "bytes": 1736456,
+      "archive_sha256": "4529963eafd4e5307f8ebb9211111d7edf91486bd747ef8a2ca9caa0b755d577",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_113.8750",
+      "role": "forcing",
+      "bytes": 1743050,
+      "archive_sha256": "a05d2f19c5e7c46e05acdf38d5c0aecf709658dfc9b93e83405b86e674e9da73",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.6250_114.1250",
+      "role": "forcing",
+      "bytes": 1746861,
+      "archive_sha256": "35b19f1b79ef1636d7b612dc05a31131f0a9e7ffc6ad9790dd68660ff5adee68",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/forcing/forcing_final/huai_01dy_025deg_34.8750_113.6250",
+      "role": "forcing",
+      "bytes": 1744448,
+      "archive_sha256": "1964804e58669339124cbddabbc0a57c4ad3959270f4ae3f5eb33c46bb4c8cba",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/global_param_zhoukou_1980-1990_025deg.txt",
+      "role": "global",
+      "bytes": 3419,
+      "archive_sha256": "2876553012553fd089d78dc7143017829bd8d25814c50d3cdaaedb0597f507f6",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/soil/SOIL_PARAM_COMPLETE.txt",
+      "role": "soil",
+      "bytes": 10096,
+      "archive_sha256": "f7deb2d612503be244e2a4e582e2d855a98e2206bf418597820fbbd40712e065",
+      "station": "ZK"
+    },
+    {
+      "relative_path": "outputs/subbasin_vic_routing_1980_1990/zhoukou_1980-1990_025deg/vic_temp/veg/vic_veg_param_final.txt",
+      "role": "vegetation",
+      "bytes": 11669,
+      "archive_sha256": "28eab23bb1727c58a7bd34efe6202a26e7171dd946fa30336cbe564b031676bc",
+      "station": "ZK"
+    }
+  ],
+  "working_overlays": [
+    {
+      "station": "BB",
+      "role": "routing_direc.txt",
+      "asset": "assets/BB_direc_claude.txt",
+      "sha256": "a58415269e333dfb901d60c8a50f47a5fa79a7ad7c63661e991c8f50af0e5bb8",
+      "bytes": 879,
+      "evidence": "Historical Claude run 20260503_151800_claude46_TRAv3_90r current_run/rout/BB_direc.txt; target also matches all 26 Claude main/ablation runs. Source is never changed."
+    }
+  ]
+}

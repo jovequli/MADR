@@ -1,0 +1,41 @@
+{
+  "protocol": "manuscript_claude_effective_domain_revised_common_execution_v1",
+  "seeds": [
+    20260920,
+    20260921,
+    20260922
+  ],
+  "workers_per_algorithm": 7,
+  "max_algorithms_parallel": 2,
+  "vic_budget_per_station": 3000,
+  "routing_budget_per_station": 1000,
+  "simulation_period": [
+    1980,
+    1990
+  ],
+  "evaluation_period": [
+    1981,
+    1990
+  ],
+  "station_order": [
+    "XX",
+    "JJJ",
+    "ZK",
+    "WJB",
+    "BB"
+  ],
+  "cache_enabled": false,
+  "automatic_retries": 0,
+  "vic_timeout_seconds": 14400,
+  "routing_timeout_seconds": 3600,
+  "initial_population_nsga_vic": "one_default_plus_90_random",
+  "initial_population_nsga_routing": "15_library_random",
+  "nsga_objectives": [
+    "1-NSE",
+    "abs(PBIAS)"
+  ],
+  "nsga_representative": "highest_NSE_in_final_Pareto_front",
+  "sce_representative": "minimum_1-NSE",
+  "save_discharge": "gzip_for_each_completed_candidate",
+  "fixed_flux_preparation_budget": "separate_from_3000_plus_1000"
+}

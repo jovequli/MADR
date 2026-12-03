@@ -1,0 +1,37 @@
+{
+  "title": "Code for \"LLM-Driven Diagnostic Reasoning for Distributed Hydrological Model Calibration in Nested Basins\" (MADR)",
+  "upload_type": "software",
+  "version": "MADR_Revision-v1.0.1",
+  "description": "<p>Code of the MADR framework (MADR_Revision branch) used in the revised manuscript \"LLM-Driven Diagnostic Reasoning for Distributed Hydrological Model Calibration in Nested Basins\", including the SCE-UA and NSGA-II benchmark code (benchmarks/sceua_nsga2). Companion dataset: https://doi.org/10.5281/zenodo.24047339</p>",
+  "creators": [
+    {
+      "name": "Zhao, Yichen",
+      "affiliation": "State Key Laboratory of Water Disaster Prevention, Hohai University; Yangtze Institute for Conservation and Development, Hohai University"
+    },
+    {
+      "name": "Li, Ziwei",
+      "affiliation": "State Key Laboratory of Water Disaster Prevention, Hohai University; Yangtze Institute for Conservation and Development, Hohai University"
+    },
+    {
+      "name": "Zhu, Liujun",
+      "affiliation": "State Key Laboratory of Water Disaster Prevention, Hohai University; Yangtze Institute for Conservation and Development, Hohai University"
+    },
+    {
+      "name": "Jin, Junliang",
+      "affiliation": "State Key Laboratory of Water Disaster Prevention, Hohai University; Yangtze Institute for Conservation and Development, Hohai University; Nanjing Hydraulic Research Institute"
+    },
+    {
+      "name": "Zhang, Jianyun",
+      "affiliation": "State Key Laboratory of Water Disaster Prevention, Hohai University; Yangtze Institute for Conservation and Development, Hohai University; Nanjing Hydraulic Research Institute"
+    }
+  ],
+  "license": "mit",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.24047339",
+      "relation": "isSupplementTo",
+      "resource_type": "dataset"
+    }
+  ]
+}

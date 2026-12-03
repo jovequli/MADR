@@ -1,0 +1,122 @@
+{
+  "purpose": "Integrity list of the SCE-UA and NSGA-II benchmark code published with MADR_Revision-v1.0.1",
+  "file_count": 23,
+  "total_bytes": 309491,
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 5137,
+      "sha256": "ae8579ac88e7ffd56a686f871b28069edd78c6c7bb2045505a67f65e22deb748"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "bytes": 1412,
+      "sha256": "e9701e737e8d38eb50d5252f07bca342f51cf63446f1a341cc805661a62ff556"
+    },
+    {
+      "path": "assets/BB_direc_claude.txt",
+      "bytes": 879,
+      "sha256": "a58415269e333dfb901d60c8a50f47a5fa79a7ad7c63661e991c8f50af0e5bb8"
+    },
+    {
+      "path": "assets/preflight_server.py",
+      "bytes": 14502,
+      "sha256": "d77fd352c30f2af1d170b76b8e01b8dc685cba28d6dd49a7459d09520e901f54"
+    },
+    {
+      "path": "baseline/__init__.py",
+      "bytes": 88,
+      "sha256": "80b5f37d66d46f8840df0cdf1dcdc622e3072e4ca3761b2c8930844d8504c786"
+    },
+    {
+      "path": "baseline/common_protocol.py",
+      "bytes": 14928,
+      "sha256": "3efda0d9d1b9b67816bb5533ca94edf1701019ddaab8293cf16eb739f624da22"
+    },
+    {
+      "path": "baseline/execution.py",
+      "bytes": 22697,
+      "sha256": "41cbe01cd7ce56228b5a111c58c8b4c5cb0b4336cbcbbf067426310207afe032"
+    },
+    {
+      "path": "baseline/historical_core/__init__.py",
+      "bytes": 90,
+      "sha256": "716effbfa5a47e7ab0c7c416739633867a02733e66c74d5ae131d952bf97109f"
+    },
+    {
+      "path": "baseline/historical_core/param_validator.py",
+      "bytes": 20363,
+      "sha256": "972c0447e07019e7fcbeab35f9570f70c9481bb0ef03a51c748c3f92ca88c86e"
+    },
+    {
+      "path": "baseline/historical_core/routing_utils.py",
+      "bytes": 7612,
+      "sha256": "f95085c49722fd3d39c5ea7a3f86deadd9202a8cb215c2df915945c516b48017"
+    },
+    {
+      "path": "baseline/historical_core/vic_runner.py",
+      "bytes": 30706,
+      "sha256": "66a0d09169d6f4a2ac99b1f80c1404f1bc3e9956ef20f0c1ddc824c2fece3108"
+    },
+    {
+      "path": "baseline/optimizers.py",
+      "bytes": 27315,
+      "sha256": "6b99a1b50668540aa87fc655f2fa0e320ed9321f10366e3eedf18f8f02453c3f"
+    },
+    {
+      "path": "baseline/pipeline.py",
+      "bytes": 9750,
+      "sha256": "3846188d1ee905d1a932a518546f26b4477e54f362c41ce364307f002667cc80"
+    },
+    {
+      "path": "baseline/staging.py",
+      "bytes": 23938,
+      "sha256": "5a619ae198c8a058f5372648b26dee9b010fe450c75ba22a79a0d32d72cfa1db"
+    },
+    {
+      "path": "prepare.py",
+      "bytes": 1460,
+      "sha256": "90bae4dec3a42ade2e2ebb21618bb69a9f91852aee5476c9f9e04e53bb8905d7"
+    },
+    {
+      "path": "reference_manifest.json",
+      "bytes": 118776,
+      "sha256": "9a0649a0c02fff815a730dc4cf501c1c12d938af6d2c02cc5dd56da0fc57e06e"
+    },
+    {
+      "path": "requirements.direct.txt",
+      "bytes": 28,
+      "sha256": "d35f03d7cb8346df297dafedace6a223882b988a40d90f03cf9a36f306463d93"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 480,
+      "sha256": "1d01829e028d03cf00ed0d0abad53f5fc040a2189f9612f32f3cdd60d83d5d88"
+    },
+    {
+      "path": "run_config.json",
+      "bytes": 976,
+      "sha256": "e4c7f4b871693dfa043c709c36a44013b8c7bc1fc36356d0e256c67fce5c183a"
+    },
+    {
+      "path": "run_one.py",
+      "bytes": 2620,
+      "sha256": "2b9a8591d40217af44ee99aa65667198847a42cc10ad21f1d95b591cc8094dfc"
+    },
+    {
+      "path": "run_two.py",
+      "bytes": 3403,
+      "sha256": "14ff7d8c27b23278e5bcdb289edc3206e500fe122e996f4b7c67aae3c7d0de9a"
+    },
+    {
+      "path": "smoke.py",
+      "bytes": 1333,
+      "sha256": "61cc359eb640948a30e26a6357a36d65c9cb583d493a9f00c64a7bc5d2dbcbf6"
+    },
+    {
+      "path": "verify_bundle.py",
+      "bytes": 998,
+      "sha256": "616e90870cbfa1027511dcf0302b655d2b597113df927ca5d5376f9f70b6cf60"
+    }
+  ]
+}
