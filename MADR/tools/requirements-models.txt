@@ -1,0 +1,10 @@
+# Extra Python packages for real mode of the models other than VIC + Lohmann.
+# requirements.txt (the calibration loop, the LLM clients, VIC + Lohmann) does not need them.
+#   wflow_sbm         xarray, netCDF4
+#   WRF-Hydro         xarray, netCDF4
+#   VIC + CaMa-Flood  pandas, netCDF4
+# Not pinned: use the versions of the environment in which the hydrological model itself is run.
+# The offline tests of this release ran with netCDF4 1.7.5 and pandas 3.1.
+netCDF4
+pandas
+xarray

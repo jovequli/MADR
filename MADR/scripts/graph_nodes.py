@@ -1,64 +1,70 @@
 #!/usr/bin/env python3
-"""LangGraph node functions for TRAv2 calibration.
+"""LangGraph orchestration nodes for MADR calibration.
 
-Each function takes CalibrationState and returns a partial state update dict.
-All domain logic is delegated to existing modules; these nodes are pure
-orchestration glue.
-"""
+Each node receives calibration state and returns a partial state update."""
 
 from __future__ import annotations
+from .experiment_contract import (
+    EXPERIMENT_CONTRACT_PROTOCOL, bind_processed_guidance, normalize_decision,
+    render_worker_plan, candidate_record, selected_feedback, finalize_feedback, write_contract,
+)
 
+import copy
 import datetime as dt
 import json
 import logging
-import math
+import time
 import shutil
 import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
-from .graph_state import CalibrationState, PhaseSpec
+from .graph_state import CalibrationState
 from .phase_config import (
     load_phase_pipeline,
     check_phase_transition,
     should_use_multi_candidate,
     get_total_max_rounds,
 )
-from .context_manager import ContextManager, compress_history, compress_diagnostics
 
-from .llm_client import LLMClient, LLMClientConfig, LLMResponse, create_client
+from .llm_client import LLMClient, LLMResponse, create_client
+from .llm_failure_policy import (bind_policy, validate_policy,
+                                 record_recovery, call_usage, summarize_attempt_usage)
+from .recovery_accounting import record_worker_recovery_slot, summarize_recovery
+from . import model_spec
 from .param_validator import (
-    PARAM_KEYS,
-    DEFAULT_RANGES,
+    default_ranges,
     CalibrationPhase,
     get_tunable_keys,
     get_locked_keys,
-    enforce_phase_locks,
     normalize_params,
-    validate_params,
-    safe_apply_leader_guidance,
-    fallback_rule_based_candidates,
-    generate_candidates_from_proposals,
-    apply_adjustments,
-    clamp,
     validate_leader_output,
 )
 from .routing_utils import UpstreamRoutingInfo, find_direc_in_template
 from .vic_runner import UpstreamSoilInfo
+from .upstream_info import STATION_TOKEN, UpstreamLand, UpstreamRouting
+from . import auxiliary
+from .auxiliary import policy as aux_policy
 from .leader_agent import LeaderAgent, LeaderMemory
 from .worker_agent import WorkerAgent, WorkerMemory
+from .rule_worker_strategy import initial_escape_states
 from .vic_executor import VICExecutor, VICConfig
-from .executors import make_executor, ModelExecutor
-from .leader_coordinator import LeaderCoordinator
-from .worker_diagnostics import diagnose_round
+
+from .execution_protocol import candidate_score, runtime_context, validate_periods, is_finite
+from .anti_flip import (PROTOCOL as ANTI_FLIP_PROTOCOL, apply_anti_flip as _apply_anti_flip, execution_scope,
+                        update_direction_history)
+
+from .execution_consistency import (ExecutionIntegrityError, center_reference, context_identity,
+    choose_confirmation, vector_fingerprint, select_accepted, acceptance_rule, finite_success,
+    decision_phase_context, bind_phase_decision, require_guidance_identity)
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Utility (same as orchestrator)
+# Shared state and output utilities
 # ---------------------------------------------------------------------------
 
 def _utc_now() -> str:
@@ -92,61 +98,6 @@ def _write_json(path: Path, obj: Any) -> None:
         json.dump(obj, f, ensure_ascii=False, indent=2, default=str)
 
 
-def _append_jsonl(path: Path, obj: Dict) -> None:
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
-
-
-def _score_row(metrics: Dict[str, float]) -> float:
-    return float(metrics.get("NSE", -1))
-
-
-def _period_date(period: Dict, which: str, label: str) -> Optional[str]:
-    """Return the ISO `<which>_date` from a period dict, or None.
-
-    `which` is "start" or "end". Invalid dates log a loud warning and
-    return None (never a silent fallback).
-    """
-    raw = period.get(f"{which}_date")
-    if raw is None:
-        return None
-    try:
-        return dt.date.fromisoformat(str(raw)).isoformat()
-    except ValueError:
-        logger.warning("%s.%s_date=%r is not an ISO date (YYYY-MM-DD); ignoring it.",
-                       label, which, raw)
-        return None
-
-
-def _period_year(period: Dict, which: str, label: str) -> Optional[int]:
-    """Resolve the start/end year of a period dict (`which` is "start"/"end").
-
-    Accepts `<which>_year` (int) or `<which>_date` (ISO string; the year is
-    derived). Mid-year dates log a warning: VIC/CaMa evaluate whole calendar
-    years, so only the date's year is used (SWAT consumes the full date).
-    Unparseable values log loudly and return None for an explicit fallback
-    at the call site.
-    """
-    year_key = f"{which}_year"
-    if year_key in period:
-        try:
-            return int(period[year_key])
-        except (TypeError, ValueError):
-            logger.warning("%s.%s=%r is not an integer year; trying %s_date.",
-                           label, year_key, period[year_key], which)
-    iso = _period_date(period, which, label)
-    if iso is None:
-        return None
-    d = dt.date.fromisoformat(iso)
-    whole_year = (d.month, d.day) == ((1, 1) if which == "start" else (12, 31))
-    if not whole_year:
-        logger.warning(
-            "%s.%s_date=%s is mid-year; VIC/CaMa evaluate on whole years, "
-            "using year %d (SWAT keeps the full date).",
-            label, which, iso, d.year)
-    return d.year
-
-
 # ---------------------------------------------------------------------------
 # Shared objects cache (created once per graph invocation)
 # ---------------------------------------------------------------------------
@@ -154,12 +105,38 @@ def _period_year(period: Dict, which: str, label: str) -> Optional[int]:
 _SHARED: Dict[str, Any] = {}
 
 
-def _get_shared(state: CalibrationState) -> Dict[str, Any]:
+def _get_shared(state: CalibrationState, prepare_cache=True) -> Dict[str, Any]:
     """Lazily build shared objects (leader, workers, vic_executor, etc.)."""
     if _SHARED.get("_initialized"):
         return _SHARED
 
     cfg = state["team_config"]
+    model_spec.activate(cfg)
+    auxiliary.activate(cfg)
+    from . import prompt_source
+    prompt_source.activate(cfg)
+    from .execution_protocol import validate_static_input_protocol, validate_worker_evidence_mode
+    static_input_protocol = validate_static_input_protocol(cfg.get("static_input_protocol"))
+    worker_evidence_mode = validate_worker_evidence_mode(cfg.get("worker_evidence_mode", "existing"))
+    from .prompt_visibility import validate_visibility_config
+    prompt_visibility_protocol = validate_visibility_config(cfg, method=cfg.get("method", "MADR"))
+    from .context_delivery import validate_context_config
+    context_delivery_protocol = validate_context_config(cfg, method=cfg.get("method", "MADR"))
+    failure_policy = validate_policy(cfg.get("llm_failure_policy", {}))
+    if state.get("dry_run", False):
+        failure_policy = {"mode": "fallback"}
+    experiment_cfg = cfg.get("experiment_protocol", {})
+    if experiment_cfg:
+        if experiment_cfg.get("name") != EXPERIMENT_CONTRACT_PROTOCOL:
+            raise ValueError("Unsupported experiment protocol")
+        if (experiment_cfg.get("radius_policy", "inactive") != "inactive"
+                or experiment_cfg.get("anti_flip_policy", ANTI_FLIP_PROTOCOL) != ANTI_FLIP_PROTOCOL
+                or experiment_cfg.get("feedback", "selected_candidate") != "selected_candidate"):
+            raise ValueError("Unsupported action/feedback policy")
+    from .current_evidence import validate as validate_current_evidence
+    current_evidence_protocol = validate_current_evidence(cfg.get("current_evidence_protocol"))
+    if current_evidence_protocol["enabled"] and context_delivery_protocol["arm"] != "E_refined":
+        raise ValueError("Current-reference evidence requires E_refined delivery")
     worker_cfgs = state["worker_cfgs"]
     output_root = Path(state["output_root"])
     dry_run = state.get("dry_run", False)
@@ -173,246 +150,76 @@ def _get_shared(state: CalibrationState) -> Dict[str, Any]:
     if dry_run:
         leader_llm = _DummyLLMClient("dry-run-leader")
     else:
-        leader_llm = _create_llm_client(leader_cfg)
-    model_combination = state.get("model_combination", "vic_routing")
-    # Outlet comes from the config; when absent, derive it from the worker
-    # flagged is_outlet (never assume any specific basin). An empty outlet_id
-    # collapses to the generic sentence inside the agents' prompts.
-    outlet_id = (cfg.get("outlet_subbasin_id")
-                 or next((w["subbasin_id"] for w in worker_cfgs
-                          if w.get("is_outlet")), ""))
-    topology_note = _topology_note(worker_cfgs, outlet_id)
+        leader_llm = _create_llm_client(leader_cfg, failure_policy, static_input_protocol)
     leader = LeaderAgent(
         agent_id=leader_cfg["agent_id"],
         llm_client=leader_llm,
         workers=worker_cfgs,
-        objective_weights=state.get("objective_weights", {}),
-        stop_rules=state.get("stop_rules", {}),
         param_ranges=range_lists,
-        model_combination=model_combination,
-        topology_note=topology_note,
-        n_basins=len(worker_cfgs),
-        outlet_id=outlet_id,
+        static_input_protocol=static_input_protocol,
+        prompt_visibility_protocol=prompt_visibility_protocol,
+        context_delivery_protocol=context_delivery_protocol,
     )
 
     # Workers
+    code_workers = cfg.get("method", "MADR") == "SADR"
     workers: Dict[str, WorkerAgent] = {}
     for w_cfg in worker_cfgs:
         sid = w_cfg["subbasin_id"]
-        if dry_run:
+        if code_workers:
+            w_llm = None
+        elif dry_run:
             w_llm = _DummyLLMClient(f"dry-run-worker-{sid}")
         else:
-            w_llm = _create_llm_client(w_cfg)
+            w_llm = _create_llm_client(w_cfg, failure_policy, static_input_protocol)
         workers[sid] = WorkerAgent(
             agent_id=w_cfg["agent_id"],
             subbasin_id=sid,
             station_code=w_cfg.get("station_code", sid),
             llm_client=w_llm,
-            is_outlet=w_cfg.get("is_outlet", False),
-            neighbors_downstream=w_cfg.get("neighbors_downstream", []),
             param_ranges=range_lists,
             window_size=int(w_cfg.get("memory_window", 5)),
-            model_combination=model_combination,
-            topology_note=topology_note,
-            n_basins=len(worker_cfgs),
-            outlet_id=outlet_id,
+            static_input_protocol=static_input_protocol,
+            worker_evidence_mode=worker_evidence_mode,
+            prompt_visibility_protocol=prompt_visibility_protocol,
+            context_delivery_protocol=context_delivery_protocol,
         )
+        if code_workers:
+            # SADR: the Leader's directions are executed by code (rule_worker_strategy); no Worker LLM.
+            from .rule_worker_strategy import RuleWorkerStrategy
+            from .worker_state import WorkerExecutor
+            workers[sid].executor = WorkerExecutor(param_ranges=workers[sid].ranges)
+            workers[sid].rule_strategy = RuleWorkerStrategy()
+            workers[sid].static_prompt_metadata.update(llm_prompt=False, role="code_worker",
+                knowledge_delivery="Shared rule/report provenance; no Worker LLM request")
         workers[sid].set_output_dir(str(output_root))
-        # Propagate the combination to the code-fallback executor so its
-        # phase-key table matches (WorkerExecutor defaults to 'vic_routing').
-        workers[sid].executor.model_combination = model_combination
+        from .current_evidence import configure as configure_current_evidence
+        configure_current_evidence(workers[sid], current_evidence_protocol)
 
-    # Model-combination executor (VIC+Routing, VIC+CaMa-Flood, ...)
-    # `vic_executor` is kept as the variable name for backward compat with the
-    # many call sites below; the object is now a ModelExecutor whose `.run()`
-    # / `.register_basin()` / `.validate_all()` surface is the same.
-    vic_executor: ModelExecutor = make_executor(model_combination, mode=mode)
-    if mode == "real":
-        top_cama_cfg = cfg.get("cama_flood_config", {})
-        sim_period = cfg.get("simulation_period", {})
-        spin_up_years = int(sim_period.get("spin_up_years", 0))
-        # Lenient simulation_period parsing: year keys preferred, ISO date
-        # keys accepted (years derived). Used for eval-window clamping and
-        # for the cama simulate window below.
-        sim_start_year = _period_year(sim_period, "start", "simulation_period") if sim_period else None
-        sim_end_year = _period_year(sim_period, "end", "simulation_period") if sim_period else None
-        # Optional explicit evaluation window: simulation runs exactly
-        # simulation_period.start_year..end_year, metrics are computed only
-        # on evaluation_period, and spin_up_years is ignored.
-        eval_period = cfg.get("evaluation_period") or {}
-        eval_start_year: Optional[int] = None
-        eval_end_year: Optional[int] = None
-        eval_start_date: Optional[str] = None
-        eval_end_date: Optional[str] = None
-        if eval_period:
-            sim_start = 1979 if sim_start_year is None else sim_start_year
-            sim_end = 1980 if sim_end_year is None else sim_end_year
-            # evaluation_period accepts start_year/end_year ints OR
-            # start_date/end_date ISO strings.
-            eval_start_year = _period_year(eval_period, "start", "evaluation_period")
-            eval_end_year = _period_year(eval_period, "end", "evaluation_period")
-            if eval_start_year is None:
-                logger.warning(
-                    "evaluation_period start missing/unparseable (%r); "
-                    "falling back to simulation start year %s.",
-                    eval_period, sim_start)
-                eval_start_year = sim_start
-            if eval_end_year is None:
-                logger.warning(
-                    "evaluation_period end missing/unparseable (%r); "
-                    "falling back to simulation end year %s.",
-                    eval_period, sim_end)
-                eval_end_year = sim_end
-            if eval_start_year < sim_start or eval_end_year > sim_end:
-                logger.warning(
-                    "evaluation_period %s-%s outside simulation_period %s-%s; clamping.",
-                    eval_start_year, eval_end_year, sim_start, sim_end,
-                )
-                eval_start_year = max(eval_start_year, sim_start)
-                eval_end_year = min(eval_end_year, sim_end)
-            # Full-date evaluation window (SWAT consumes dates natively);
-            # whole-year dates are derived when only year keys are given.
-            eval_start_date = (_period_date(eval_period, "start", "evaluation_period")
-                               or f"{eval_start_year}-01-01")
-            eval_end_date = (_period_date(eval_period, "end", "evaluation_period")
-                             or f"{eval_end_year}-12-31")
-            if spin_up_years:
-                logger.warning(
-                    "Both evaluation_period and spin_up_years=%s are set; "
-                    "spin_up_years is ignored.", spin_up_years,
-                )
-        # Universal spin_up_years (swat / vic_cama_flood): vic_routing plumbs
-        # vic_cfg.spin_up_years natively (vic_runner extends the simulation
-        # backward), but SWATExecutor and VICCamaFloodExecutor don't. When
-        # spin_up_years > 0 and no evaluation_period is given, shift the
-        # simulated window back N years and evaluate from the ORIGINAL start
-        # (swatplus_runner extends the working copy's time.sim; the CaMa
-        # executor rewrites the VIC template STARTYEAR — both gated on the
-        # markers set below, so legacy configs stay byte-identical).
-        # With evaluation_period present, the round-2 rule above stands
-        # (spin_up_years ignored with a warning).
-        spin_up_shift = 0
-        if (spin_up_years > 0 and not eval_period
-                and model_combination in ("swat", "wflow", "vic_cama_flood")):
-            spin_up_shift = spin_up_years
+    bind_policy(leader, failure_policy, output_root, "Leader")
+    for worker in workers.values():
+        bind_policy(worker, failure_policy, output_root, "Worker")
+
+    runtime_context(cfg)  # validation gate for periods, topology and bounds
+    from .refined_common import refined_runtime_context
+    leader.factual_runtime_config = cfg
+    leader.system_prompt += refined_runtime_context(cfg, 'leader')
+    leader.context_runtime_in_system = True
+    for worker in workers.values():
+        worker.factual_runtime_config = cfg
+        worker.system_prompt += refined_runtime_context(cfg, 'worker')
+        worker.context_runtime_in_system = True
+
+    # Model executor. The name vic_executor is kept for every model: it is the one
+    # object the graph asks for evaluations (interface of vic_executor.VICExecutor).
+    if not model_spec.active().vic_lohmann:
+        from .model_executors import build_executor
+        vic_executor = build_executor(cfg, worker_cfgs, output_root, mode)
+    else:
+        vic_executor = VICExecutor(mode=mode)
+    if mode == "real" and model_spec.active().vic_lohmann:
         for w_cfg in worker_cfgs:
             sid = w_cfg["subbasin_id"]
-
-            if model_combination == "wflow":
-                # wflow_sbm basin config has its own field layout (model dir,
-                # Julia run cmd, grid-cell ids, gauge id, simulation dates).
-                # Build a WflowConfig and register; WflowExecutor.register_basin
-                # coerces dict->config. Mirrors the SWAT block below EXACTLY,
-                # including dynamic eval_start/end + spin_up_years attrs.
-                from .wflow_executor import WflowConfig
-                start_date = sim_period.get("start_date") or f"{sim_period.get('start_year', 1987)}-01-01"
-                end_date = sim_period.get("end_date") or f"{sim_period.get('end_year', 2000)}-12-31"
-                wflow_eval_start, wflow_eval_end = eval_start_date, eval_end_date
-                if spin_up_shift:
-                    # Warm-up: simulate from N years earlier, score metrics from
-                    # the original start. wflow_runner sets the per-run config
-                    # dates to [start_date, end_date]; metrics are windowed to
-                    # the original span via eval_start/end below.
-                    wflow_eval_start, wflow_eval_end = start_date, end_date
-                    d = dt.date.fromisoformat(start_date)
-                    try:
-                        d = d.replace(year=d.year - spin_up_shift)
-                    except ValueError:  # Feb 29 -> Feb 28 in non-leap years
-                        d = d.replace(year=d.year - spin_up_shift, day=28)
-                    start_date = d.isoformat()
-                    logger.info(
-                        "spin_up_years=%d (wflow, %s): simulation start "
-                        "shifted to %s, metrics evaluated on %s..%s.",
-                        spin_up_shift, sid, start_date, wflow_eval_start,
-                        wflow_eval_end)
-                scratch_root = cfg.get("wflow_scratch_dir") or cfg.get("swatplus_scratch_dir") or str(output_root)
-                wflow_cfg = WflowConfig(
-                    basin_name=sid,
-                    base_output_dir=str(scratch_root),
-                    wflow_model_dir=w_cfg.get("wflow_model_dir", cfg.get("wflow_model_dir", "")),
-                    wflow_run_cmd=w_cfg.get("wflow_run_cmd", cfg.get("wflow_run_cmd", "")),
-                    obs_file=w_cfg.get("obs_file", ""),
-                    cell_ids=list(w_cfg.get("cell_ids", w_cfg.get("hru_fids", []))),
-                    subbasin_attrs_file=w_cfg.get(
-                        "subbasin_attrs_file",
-                        cfg.get("subbasin_attrs_file", ""),
-                    ),
-                    gauge_id=int(w_cfg.get("gauge_id", 0)),
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-                if wflow_eval_start or wflow_eval_end:
-                    # Evaluation window: WflowConfig has no eval fields, so
-                    # attach them dynamically; wflow_runner reads them via
-                    # getattr with an empty default (legacy behavior identical
-                    # when evaluation_period is absent).
-                    wflow_cfg.eval_start_date = wflow_eval_start
-                    wflow_cfg.eval_end_date = wflow_eval_end
-                if spin_up_shift:
-                    wflow_cfg.spin_up_years = spin_up_shift
-                vic_executor.register_basin(sid, wflow_cfg)
-                continue
-
-            if model_combination == "swat":
-                # SWAT+ basin config has its own field layout (TxtInOut template,
-                # HRU ids, channel id, simulation dates). Build a SWATPlusConfig
-                # and register; SWATExecutor.register_basin coerces dict->config.
-                from .swatplus_executor import SWATPlusConfig
-                start_date = sim_period.get("start_date") or f"{sim_period.get('start_year', 1980)}-01-01"
-                end_date = sim_period.get("end_date") or f"{sim_period.get('end_year', 1990)}-12-31"
-                swat_eval_start, swat_eval_end = eval_start_date, eval_end_date
-                if spin_up_shift:
-                    # Warm-up: simulate from N years earlier, score metrics
-                    # from the original start. swatplus_runner extends each
-                    # working copy's time.sim backward to the shifted start
-                    # (gated on the spin_up_years attribute attached below;
-                    # templates that already start early enough stay as-is).
-                    swat_eval_start, swat_eval_end = start_date, end_date
-                    d = dt.date.fromisoformat(start_date)
-                    try:
-                        d = d.replace(year=d.year - spin_up_shift)
-                    except ValueError:  # Feb 29 -> Feb 28 in non-leap years
-                        d = d.replace(year=d.year - spin_up_shift, day=28)
-                    start_date = d.isoformat()
-                    logger.info(
-                        "spin_up_years=%d (swat, %s): simulation start "
-                        "shifted to %s (time.sim extended per run), metrics "
-                        "evaluated on %s..%s.",
-                        spin_up_shift, sid, start_date, swat_eval_start,
-                        swat_eval_end)
-                scratch_root = cfg.get("swatplus_scratch_dir") or str(output_root)
-                swat_cfg = SWATPlusConfig(
-                    basin_name=sid,
-                    base_output_dir=str(scratch_root),
-                    txtinout_template=w_cfg.get("txtinout_template", cfg.get("txtinout_template", "")),
-                    swatplus_exe=w_cfg.get("swatplus_exe", cfg.get("swatplus_exe", "")),
-                    obs_file=w_cfg.get("obs_file", ""),
-                    hru_fids=list(w_cfg.get("hru_fids", [])),
-                    subbasin_attrs_file=w_cfg.get(
-                        "subbasin_attrs_file",
-                        cfg.get("subbasin_attrs_file", ""),
-                    ),
-                    channel_id=int(w_cfg.get("channel_id", 0)),
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-                if swat_eval_start or swat_eval_end:
-                    # Evaluation window: SWATPlusConfig has no eval fields
-                    # yet, so attach them dynamically; swatplus_runner reads
-                    # them via getattr with an empty default, keeping legacy
-                    # behavior identical when evaluation_period is absent.
-                    swat_cfg.eval_start_date = swat_eval_start
-                    swat_cfg.eval_end_date = swat_eval_end
-                if spin_up_shift:
-                    # Ask swatplus_runner to extend the working time.sim
-                    # backward to start_date's year. Attached dynamically
-                    # (same pattern as the eval fields) so configs without
-                    # spin_up_years keep the template's time.sim verbatim.
-                    swat_cfg.spin_up_years = spin_up_shift
-                vic_executor.register_basin(sid, swat_cfg)
-                continue
-
-            # VIC-based combos build a VICConfig from the per-worker fields.
             vic_cfg = VICConfig(
                 basin_name=sid,
                 base_output_dir=str(output_root),
@@ -422,104 +229,68 @@ def _get_shared(state: CalibrationState) -> Dict[str, Any]:
                 rout_template_dir=w_cfg.get("rout_template_dir", ""),
                 vic_exe=w_cfg.get("vic_exe", cfg.get("vic_exe", "")),
                 rout_exe=w_cfg.get("rout_exe", cfg.get("rout_exe", "")),
-                # Date-only simulation_period configs (lenient parsing above)
-                # must not fall back to the 1979/1980 defaults here: the CaMa
-                # executor compares start_year against the template STARTYEAR
-                # for the warm-up rewrite. Year keys, when present, win as
-                # before.
-                start_year=sim_period.get(
-                    "start_year", 1979 if sim_start_year is None else sim_start_year),
-                end_year=sim_period.get(
-                    "end_year", 1980 if sim_end_year is None else sim_end_year),
-                # Legacy default kept so old configs that omit flux_prefix
-                # keep running; new basins should set flux_prefix per worker.
-                flux_prefix=w_cfg.get("flux_prefix", "huaihe_fluxes_"),
+                start_year=cfg.get("simulation_period", {}).get("start_year", 1979),
+                end_year=cfg.get("simulation_period", {}).get("end_year", 1980),
+                eval_start_year=validate_periods(cfg)[0],
+                eval_end_year=validate_periods(cfg)[1],
+                flux_prefix=w_cfg.get("flux_prefix", "fluxes_"),
                 vic_flux_source=w_cfg.get("vic_flux_source", ""),
-                spin_up_years=spin_up_years,
-                eval_start_year=eval_start_year,
-                eval_end_year=eval_end_year,
             )
-            if model_combination == "vic_cama_flood":
-                # Per-worker CaMa config overrides shared top-level defaults so a
-                # multi-station run gives each basin its own map/diminfo/outlet/obs.
-                w_cama = {**top_cama_cfg, **w_cfg.get("cama_flood_config", {})}
-                cama_start_year, cama_eval_start = sim_start_year, eval_start_year
-                if spin_up_shift:
-                    if sim_start_year is None:
-                        logger.warning(
-                            "spin_up_years=%d is not supported for "
-                            "vic_cama_flood without a parseable "
-                            "simulation_period start and was IGNORED for %s.",
-                            spin_up_shift, sid)
-                    else:
-                        # Warm-up via the round-3 CaMa eval window:
-                        # VICCamaFloodExecutor never consumes
-                        # vic_cfg.spin_up_years (it builds its own
-                        # RuntimeConfig; see _run_vic_fluxes), so extend both
-                        # the VIC flux run and the CaMa window backward by N
-                        # years and evaluate from the ORIGINAL start_year.
-                        cama_start_year = sim_start_year - spin_up_shift
-                        cama_eval_start = sim_start_year
-                        vic_cfg.start_year = int(vic_cfg.start_year) - spin_up_shift
-                        vic_cfg.spin_up_years = 0  # shift replaces the unplumbed native path
-                        # Marker consumed by VICCamaFloodExecutor: only a
-                        # spin-up-shifted start may rewrite the template
-                        # STARTYEAR (legacy configs never did).
-                        vic_cfg.sim_start_extended = True
-                        logger.info(
-                            "spin_up_years=%d (vic_cama_flood, %s): simulate "
-                            "%d..%s, metrics evaluated from %d.",
-                            spin_up_shift, sid, cama_start_year, sim_end_year,
-                            cama_eval_start)
-                # Top-level periods win over cama-specific years (which
-                # remain as fallback when the top-level key is absent):
-                # simulate simulation_period, evaluate evaluation_period.
-                for key, top_val in (("start_year", cama_start_year),
-                                     ("end_year", sim_end_year),
-                                     ("eval_start_year", cama_eval_start),
-                                     ("eval_end_year", eval_end_year)):
-                    if top_val is None:
-                        continue
-                    cama_val = w_cama.get(key)
-                    if cama_val is not None and int(cama_val) != int(top_val):
-                        logger.warning(
-                            "cama_flood_config.%s=%s disagrees with top-level "
-                            "period value %s for %s; top-level wins.",
-                            key, cama_val, top_val, sid)
-                    w_cama[key] = int(top_val)
-                vic_executor.register_basin(sid, {"vic": vic_cfg, "cama_flood": w_cama})
-            else:
-                vic_executor.register_basin(sid, vic_cfg)
+            vic_executor.register_basin(sid, vic_cfg)
 
-        # Validate all model paths before any execution.
+        # Validate all VIC paths before any execution
         issues = vic_executor.validate_all()
         if issues:
             for basin, missing in issues.items():
-                logger.error("Model config [%s] missing paths: %s", basin, missing)
+                logger.error("VIC config [%s] missing paths: %s", basin, missing)
             raise RuntimeError(
-                f"Model path validation failed for {len(issues)} basin(s): "
+                f"VIC path validation failed for {len(issues)} basin(s): "
                 + ", ".join(f"{b}({len(m)} missing)" for b, m in issues.items())
             )
 
-    # Leader coordinator
-    upstream_map = state["upstream_map"]
-    coordinator = LeaderCoordinator(
-        upstream_map=upstream_map,
-        outlet_id=outlet_id,
-        model_combination=model_combination,
+    from .center_reference_cache import validate_config as validate_reference_cache
+    reference_cache_config = validate_reference_cache(cfg.get("center_reference_cache"))
+    vic_executor.reference_phase = state["current_phase_name"]
+    vic_executor.configure_runtime_audit(
+        output_root, enabled=cfg.get("runtime_audit", {}).get("enabled", True),
+        retain_candidates=cfg.get("runtime_audit", {}).get("retain_candidates", True),
+        center_reference_cache=reference_cache_config["enabled"],
     )
+    from .input_fingerprint import build_input_fingerprint
+    fingerprint = build_input_fingerprint(cfg, vic_executor)
+    fingerprint_path = output_root / "provenance" / "input_fingerprint.json"
+    fingerprint_path.parent.mkdir(parents=True, exist_ok=True)
+    if fingerprint_path.exists():
+        previous = json.loads(fingerprint_path.read_text())
+        if previous["sha256"] != fingerprint["sha256"]:
+            raise ValueError("Resume refused: physical inputs or scoring protocol changed")
+    else:
+        _write_json(fingerprint_path, fingerprint)
+
+    if not dry_run:
+        _record_cli_overhead(cfg, failure_policy, output_root)
+
+    from .run_provenance import AuditedClient
+    calls_path = output_root / "llm_calls.jsonl"
+    leader.llm = AuditedClient(leader.llm, calls_path, leader.agent_id, source_owner=leader)
+    for worker in workers.values():
+        if getattr(worker, "llm", None) is not None:
+            worker.llm = AuditedClient(worker.llm, calls_path, worker.agent_id, source_owner=worker)
 
     _SHARED.update({
         "_initialized": True,
         "leader": leader,
         "workers": workers,
         "vic_executor": vic_executor,
-        "coordinator": coordinator,
     })
+    _SHARED["input_fingerprint"] = fingerprint["sha256"]
+    if prepare_cache:
+        _configure_phase_cache(state, state["current_phase_name"], executor=vic_executor)
     return _SHARED
 
 
-def _create_llm_client(agent_cfg: Dict) -> LLMClient:
+def _create_llm_client(agent_cfg: Dict, failure_policy=None, static_input_protocol=None) -> LLMClient:
+    policy = validate_policy(failure_policy)
     return create_client(
         model=agent_cfg["model"],
         provider=agent_cfg.get("provider", ""),
@@ -527,9 +298,65 @@ def _create_llm_client(agent_cfg: Dict) -> LLMClient:
         max_tokens=agent_cfg.get("max_tokens", 4096),
         json_mode=True,
         api_key_env=agent_cfg.get("api_key_env", ""),
-        timeout_sec=agent_cfg.get("timeout_sec", 120.0),
-        max_retries=agent_cfg.get("max_retries", 3),
+        timeout_sec=policy.get("timeout_sec", agent_cfg.get("timeout_sec", 120.0)),
+        max_retries=policy.get("max_attempts", agent_cfg.get("max_retries", 3)),
+        retry_delay_sec=policy.get("retry_delay_sec", agent_cfg.get("retry_delay_sec", 2.0)),
+        failure_mode=policy.get("mode", "fallback"),
+        base_url=agent_cfg.get("base_url", ""),
+        extra_params=agent_cfg.get("extra_params", {}),
+        static_input_protocol=static_input_protocol,
     )
+
+
+def _record_cli_overhead(cfg, failure_policy, output_root):
+    """CLI transports only: measure once what the CLI adds to every request.
+
+    One minimal call per distinct CLI model before any model evaluation. It also
+    fails early when the CLI is not logged in or cannot be isolated.
+    """
+    from .llm_cli import CLI_PROVIDERS, measure_overhead
+    agents = [a for a in [cfg["leader"], *cfg["workers"]] if a.get("provider") in CLI_PROVIDERS]
+    path = Path(output_root) / "provenance" / "cli_harness_overhead.json"
+    if not agents or path.exists():
+        return
+    policy = validate_policy(failure_policy)
+    reports = {}
+    for agent in agents:
+        key = agent["provider"] + ":" + agent["model"]
+        if key not in reports:
+            reports[key] = _measure_overhead_with_retry(
+                measure_overhead, agent, policy,
+                attempts=int(policy.get("max_attempts", agent.get("max_retries", 3))),
+                delay=float(policy.get("retry_delay_sec", agent.get("retry_delay_sec", 2.0))))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(path, {"scope": "one minimal call per CLI model at run start; not part of llm_calls.jsonl",
+                       "models": reports})
+
+
+def _measure_overhead_with_retry(measure, agent, policy, attempts, delay):
+    """The overhead call, repeated after a transport error like any other call of the run.
+
+    One dropped connection at start-up used to end the run before round 1. When every
+    attempt fails the run still stops here, before any model evaluation: a CLI that
+    cannot be reached would otherwise turn every round into a fallback.
+    """
+    from .llm_cli import CLITransportError
+    failures = []
+    attempts = max(1, attempts)
+    for attempt in range(1, attempts + 1):
+        try:
+            report = measure(agent["provider"], agent["model"], int(agent.get("max_tokens", 4096)),
+                             float(policy.get("timeout_sec", agent.get("timeout_sec", 120.0))),
+                             agent.get("extra_params", {}))
+            if failures:
+                report = {**report, "transport_errors_before_success": failures}
+            return report
+        except CLITransportError as error:
+            failures.append(str(error)[:300])
+            logger.warning("CLI overhead measurement attempt %d/%d failed: %s", attempt, attempts, failures[-1])
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
 
 
 class _DummyLLMClient:
@@ -545,35 +372,6 @@ class _DummyLLMClient:
 # ---------------------------------------------------------------------------
 # Topology helpers
 # ---------------------------------------------------------------------------
-
-def _is_joint_model(mc: str) -> bool:
-    """True for model combinations that run ONE integrated joint simulation
-    per round with per-worker parameters scoped to disjoint object sets
-    (SWAT+ HRU locking / wflow_sbm cell locking). Both share the batched
-    dispatch, exclusive-set logic, and joint-bundle acceptance; VIC
-    combinations (land->routing) do not. Purely additive: adding "wflow"
-    never changes the "swat" or vic behaviour.
-    """
-    return mc in ("swat", "wflow")
-
-
-def _topology_note(worker_cfgs: List[Dict], outlet_id: str) -> str:
-    """Compact human-readable topology line for prompt placeholders.
-
-    Example: "A -> C; B -> C; C = outlet (3 basins)".
-    """
-    parts: List[str] = []
-    for w in worker_cfgs:
-        sid = w["subbasin_id"]
-        downstream = w.get("neighbors_downstream", []) or []
-        if downstream:
-            parts.append(f"{sid} -> {', '.join(downstream)}")
-        elif w.get("is_outlet", False) or sid == outlet_id:
-            parts.append(f"{sid} = outlet")
-        else:
-            parts.append(f"{sid} (no downstream)")
-    return "; ".join(parts) + f" ({len(worker_cfgs)} basins)"
-
 
 def _build_upstream_map(workers: List[Dict]) -> Dict[str, List[str]]:
     upstream: Dict[str, List[str]] = {w["subbasin_id"]: [] for w in workers}
@@ -603,37 +401,6 @@ def _compute_topo_levels(upstream_map: Dict[str, List[str]]) -> List[List[str]]:
                     next_queue.append(ds)
         queue = next_queue
     return levels
-
-
-def _validate_topology(worker_cfgs: List[Dict], outlet_id: str) -> None:
-    """Fail fast on an invalid basin topology (before any graph work).
-
-    Raises ValueError on (1) a neighbors_downstream id that is not a
-    configured subbasin_id (typo guard — _build_upstream_map would silently
-    drop the edge), (2) a cycle (the topological ordering cannot consume
-    every node), (3) an outlet_subbasin_id that is not a configured subbasin.
-    """
-    valid_ids = [w["subbasin_id"] for w in worker_cfgs]
-    valid_set = set(valid_ids)
-    for w in worker_cfgs:
-        for ds in w.get("neighbors_downstream", []) or []:
-            if ds not in valid_set:
-                raise ValueError(
-                    f"neighbors_downstream id {ds!r} declared by worker "
-                    f"{w['subbasin_id']!r} is not a configured subbasin_id "
-                    f"(valid ids: {valid_ids})")
-    if outlet_id and outlet_id not in valid_set:
-        raise ValueError(
-            f"outlet_subbasin_id {outlet_id!r} is not a configured "
-            f"subbasin_id (valid ids: {valid_ids})")
-    consumed = {sid
-                for level in _compute_topo_levels(_build_upstream_map(worker_cfgs))
-                for sid in level}
-    cycle_nodes = sorted(valid_set - consumed)
-    if cycle_nodes:
-        raise ValueError(
-            "neighbors_downstream topology contains a cycle involving "
-            f"{cycle_nodes}: topological ordering cannot consume these nodes")
 
 
 def _collect_all_upstream(subbasin_id: str, upstream_map: Dict,
@@ -689,6 +456,12 @@ def _build_upstream_routing_info(
             lvl += 1
 
     all_upstream.sort(key=lambda s: level_of.get(s, 0), reverse=True)
+
+    spec = model_spec.active()
+    if not spec.vic_lohmann:
+        # Other models identify an upstream station by its id, not by a routing mask.
+        return [UpstreamRouting(STATION_TOKEN + up, {k: centers[up][k] for k in spec.routing_keys})
+                for up in all_upstream if up in centers and spec.routing_keys]
 
     worker_cfg_by_sid = {w["subbasin_id"]: w for w in worker_cfgs}
     infos: List[UpstreamRoutingInfo] = []
@@ -755,6 +528,12 @@ def _build_upstream_soil_info(
 
     all_upstream.sort(key=lambda s: level_of.get(s, 0), reverse=True)
 
+    spec = model_spec.active()
+    if not spec.vic_lohmann:
+        # Other models identify an upstream station by its id, not by a soil file.
+        return [UpstreamLand(STATION_TOKEN + up, {k: centers[up][k] for k in spec.land_keys})
+                for up in all_upstream if up in centers]
+
     worker_cfg_by_sid = {w["subbasin_id"]: w for w in worker_cfgs}
     infos: List[UpstreamSoilInfo] = []
     for up_sid in all_upstream:
@@ -762,8 +541,7 @@ def _build_upstream_soil_info(
         if up_cfg:
             soil_base = up_cfg.get("soil_base", "")
             up_center = centers.get(up_sid, {})
-            soil_params = {k: up_center[k] for k in
-                           ("binfilt", "Ds", "Dsmax", "Ws", "soil_d2", "soil_d3")
+            soil_params = {k: up_center[k] for k in spec.land_keys
                            if k in up_center}
             if soil_base and soil_params:
                 infos.append(UpstreamSoilInfo(
@@ -771,108 +549,6 @@ def _build_upstream_soil_info(
                     params=soil_params,
                 ))
     return infos
-
-
-def _build_upstream_cama_info(
-    subbasin_id: str, state: CalibrationState, worker_cfgs: List[Dict],
-) -> List[Dict[str, Any]]:
-    """Per-reach CaMa channel-param lock (vic_cama_flood nested basins).
-
-    For each upstream basin, return its locked channel params (Hc/Hmin/Wc/Wmin
-    from the current centers — fixed after the upstream batch) plus that basin's
-    cama_flood_config (so the executor can find its map and splice the upstream
-    reach's channel geometry into the downstream grid). Mirrors
-    _build_upstream_soil_info; returns [] for headwaters or vic_routing.
-    """
-    upstream_map = state["upstream_map"]
-    full_upstream_map = state.get("full_upstream_map", {})
-    centers = state["centers"]
-
-    all_upstream = _collect_all_upstream(subbasin_id, upstream_map, full_upstream_map)
-    if not all_upstream:
-        return []
-
-    worker_cfg_by_sid = {w["subbasin_id"]: w for w in worker_cfgs}
-    infos: List[Dict[str, Any]] = []
-    for up_sid in all_upstream:
-        up_cfg = worker_cfg_by_sid.get(up_sid)
-        if not up_cfg:
-            continue
-        cama_cfg = up_cfg.get("cama_flood_config")
-        if not cama_cfg:
-            continue
-        up_center = centers.get(up_sid, {})
-        params = {k: up_center[k] for k in ("Hc", "Hmin", "Wc", "Wmin")
-                  if k in up_center}
-        if params:
-            infos.append({"subbasin_id": up_sid,
-                          "params": params,
-                          "cama_flood_config": cama_cfg})
-    return infos
-
-
-# ---------------------------------------------------------------------------
-# Anti-flip direction momentum
-# ---------------------------------------------------------------------------
-
-def _apply_anti_flip(
-    direction_history: Dict[str, Dict],
-    sid: str,
-    hints: List[Dict],
-    round_improved: bool,
-) -> Tuple[List[Dict], Dict[str, Dict]]:
-    """Enforce direction momentum. Returns (filtered_hints, updated_direction_history)."""
-    MIN_FAIL_TO_FLIP = 3
-    hist = dict(direction_history.get(sid, {}))
-    filtered = []
-
-    for h in hints:
-        p = h.get("parameter", h.get("param", ""))
-        new_dir = h.get("direction", "hold")
-        new_mag = h.get("magnitude", "none")
-
-        if new_dir == "hold" or new_mag == "none":
-            filtered.append(h)
-            continue
-
-        prev = hist.get(p)
-        if prev is None:
-            hist[p] = {"dir": new_dir, "streak": 1, "fail_count": 0}
-            filtered.append(h)
-            continue
-
-        prev_dir = prev["dir"]
-        same_direction = (new_dir == prev_dir)
-
-        if same_direction:
-            prev["streak"] += 1
-            if round_improved:
-                prev["fail_count"] = 0
-            else:
-                prev["fail_count"] += 1
-            filtered.append(h)
-        else:
-            if round_improved:
-                blocked = dict(h)
-                blocked["direction"] = prev_dir
-                blocked["_antiflip"] = f"blocked: prev {prev_dir} improved"
-                prev["streak"] += 1
-                prev["fail_count"] = 0
-                filtered.append(blocked)
-            elif prev["fail_count"] < MIN_FAIL_TO_FLIP:
-                blocked = dict(h)
-                blocked["direction"] = "hold"
-                blocked["magnitude"] = "none"
-                blocked["_antiflip"] = f"hold: only {prev['fail_count']} fails"
-                prev["fail_count"] += 1
-                filtered.append(blocked)
-            else:
-                hist[p] = {"dir": new_dir, "streak": 1, "fail_count": 0}
-                filtered.append(h)
-
-    updated = dict(direction_history)
-    updated[sid] = hist
-    return filtered, updated
 
 
 # ===========================================================================
@@ -886,55 +562,58 @@ def _apply_anti_flip(
 def init_calibration(state: CalibrationState) -> Dict[str, Any]:
     """Initialize calibration: load config, create agents, set up state."""
     cfg = state["team_config"]
+    model_spec.activate(cfg)
+    auxiliary.activate(cfg)
+    exploration_form = auxiliary.check_exploration(cfg, dry_run=bool(state.get("dry_run", False)))
+    from . import prompt_source
+    prompt_source.activate(cfg)
+    from .execution_protocol import validate_worker_evidence_mode
+    worker_evidence_mode = validate_worker_evidence_mode(cfg.get("worker_evidence_mode", "existing"))
+    from .prompt_visibility import validate_visibility_config
+    validate_visibility_config(cfg, method=cfg.get("method", "MADR"))
+    from .context_delivery import validate_context_config
+    validate_context_config(cfg, method=cfg.get("method", "MADR"))
+    from .run_contract import validate_serial, validate_topology
+    validate_serial(cfg)
+    validate_topology(cfg)
+    if type(cfg.get("reuse_identical_candidates", False)) is not bool:
+        raise ValueError("reuse_identical_candidates must be true or false")
     worker_cfgs = cfg["workers"]
     output_root = Path(state["output_root"])
     _ensure_dir(output_root)
 
-    # Topology (validated fail-fast: a typo'd downstream id, a cycle, or a
-    # bad outlet_subbasin_id must abort here, not misbehave mid-round).
-    _validate_topology(worker_cfgs, str(cfg.get("outlet_subbasin_id") or ""))
+    # Topology
     upstream_map = _build_upstream_map(worker_cfgs)
     topo_levels = _compute_topo_levels(upstream_map)
-    # SWAT+ executes the whole watershed as ONE joint simulation per round
-    # (see _execute_batch_workers_swat). By default upstream-first level
-    # sequencing is collapsed into a single batch. When the config opts in
-    # with "nested_param_lock": true, the topo levels are PRESERVED so each
-    # level calibrates in turn with upstream sub-basins locked at their
-    # already-calibrated centers (same-round upstream->downstream lock).
-    if (_is_joint_model(cfg.get("model_combination", "vic_routing"))
-            and len(topo_levels) > 1
-            and not cfg.get("nested_param_lock", False)):
-        topo_levels = [sorted(upstream_map.keys())]
 
     # Parameter ranges
     param_ranges = {}
-    for k, v in cfg.get("param_ranges", DEFAULT_RANGES).items():
+    for k, v in cfg.get("param_ranges", default_ranges()).items():
         if isinstance(v, (list, tuple)):
             param_ranges[k] = (float(v[0]), float(v[1]))
         else:
-            param_ranges[k] = DEFAULT_RANGES.get(k, (0, 1))
+            param_ranges[k] = default_ranges().get(k, (0, 1))
 
     # Initial centers/radii
     initial_center = normalize_params(cfg.get("initial_param_center", {}), param_ranges)
     initial_radius = dict(cfg.get("initial_radius", {}))
     centers = {w["subbasin_id"]: dict(initial_center) for w in worker_cfgs}
+    # Optional station-specific starting values, for evaluating a finished run's parameters
+    # on another period. Absent in a calibration.
+    by_station = cfg.get("initial_param_center_by_subbasin") or {}
+    unknown = sorted(set(by_station) - set(centers))
+    if unknown:
+        raise ValueError(f"initial_param_center_by_subbasin names unknown stations: {unknown}")
+    for sid, values in by_station.items():
+        centers[sid] = normalize_params({**initial_center, **values}, param_ranges)
     radii = {w["subbasin_id"]: dict(initial_radius) for w in worker_cfgs}
 
     # Phase pipeline
     phase_pipeline = load_phase_pipeline(cfg)
-    max_rounds = state.get("max_rounds", 0) or get_total_max_rounds(phase_pipeline)
+    max_rounds = state.get("max_rounds", 0) or cfg.get("max_rounds", 0) or get_total_max_rounds(phase_pipeline)
 
-    # Objective weights and stop rules
-    objective_weights = cfg.get("objective_weights", {"mean_nse": 0.90, "consistency": 0.10})
-    stop_rules = cfg.get("stop_rules", {
-        "outlet_nse_target": 0.85, "min_improvement": 0.003, "patience_rounds": 3,
-    })
-
-    # MC config
-    mc_cfg = cfg.get("multi_candidate", {})
-
-    # Phase NSE thresholds
-    phase_nse_thresholds = cfg.get("phase_config", {}).get("phase_nse_thresholds", {})
+    if "objective_weights" in cfg:
+        raise ValueError("objective_weights is no longer supported: the basin-wide score is the unweighted mean station NSE")
 
     # Direction history init
     direction_history = {w["subbasin_id"]: {} for w in worker_cfgs}
@@ -950,16 +629,20 @@ def init_calibration(state: CalibrationState) -> Dict[str, Any]:
     # Save run manifest
     _write_json(output_root / "run_manifest.json", {
         "team_config": state.get("team_config_path", ""),
+        "worker_evidence_mode": worker_evidence_mode,
         "output_root": str(output_root),
         "mode": state.get("mode", "simulate"),
+        "dry_run": bool(state.get("dry_run", False)),
         "max_rounds": max_rounds,
-        "objective_weights": objective_weights,
-        "stop_rules": stop_rules,
-        "initial_phase": phase_pipeline[0]["name"] if phase_pipeline else "VIC_ONLY",
+        "initial_phase": phase_pipeline[0]["name"] if phase_pipeline else model_spec.active().first_phase,
         "phase_pipeline": phase_pipeline,
         "initial_centers": centers,
         "initial_radii": radii,
         "topo_levels": topo_levels,
+        "auxiliary_information": auxiliary.identity(),
+        "initial_exploration": {"enabled": bool((cfg.get("initial_exploration") or {}).get("enabled")),
+                                "shown_to_agents_as": exploration_form},
+        "acceptance_rule": acceptance_rule(cfg),
         "start_time_utc": _utc_now(),
     })
 
@@ -968,8 +651,18 @@ def init_calibration(state: CalibrationState) -> Dict[str, Any]:
 
     print(f"  Calibration initialized: {len(worker_cfgs)} basins, "
           f"{len(phase_pipeline)} phases, {max_rounds} total rounds")
+    if auxiliary.active():
+        print(f"  Auxiliary information shown to the agents: {auxiliary.letters()} ({', '.join(auxiliary.active())})")
+    if (cfg.get("initial_exploration") or {}).get("enabled"):
+        print("  Initial exploration: on, shown to the agents as "
+              + (exploration_form or "nothing (dry run that makes the samples)"))
+    else:
+        print("  Initial exploration: off")
+    print("  Acceptance: " + ("a changed candidate needs a higher NSE than the center (ties rejected)"
+                              if acceptance_rule(cfg) == "higher" else "NSE not below the center (ties accepted)"))
 
     return {
+        "worker_evidence_mode": worker_evidence_mode,
         "worker_cfgs": worker_cfgs,
         "upstream_map": upstream_map,
         "full_upstream_map": cfg.get("full_upstream_map", {}),
@@ -978,44 +671,33 @@ def init_calibration(state: CalibrationState) -> Dict[str, Any]:
         },
         "topo_levels": topo_levels,
         "param_ranges": param_ranges,
-        "objective_weights": objective_weights,
-        "stop_rules": stop_rules,
         "phase_pipeline": phase_pipeline,
-        "phase_nse_thresholds": phase_nse_thresholds,
         "max_rounds": max_rounds,
         "max_parallel_workers": int(cfg.get("max_parallel_workers", 4)),
         "centers": centers,
+        "accepted_center_records": {},
+        "last_center_acceptance": {},
         "radii": radii,
         "direction_history": direction_history,
-        "swat_best_bundle": None,
         "current_phase_idx": 0,
-        "current_phase_name": phase_pipeline[0]["name"] if phase_pipeline else "VIC_ONLY",
+        "current_phase_name": phase_pipeline[0]["name"] if phase_pipeline else model_spec.active().first_phase,
         "rounds_in_current_phase": 0,
         "phase_history": [],
         "round_id": 0,
         "leader_memory_rounds": [],
-        "leader_j_history": [],
         "leader_outlet_nse_history": [],
         "leader_mean_sub_nse_history": [],
-        "leader_best_global": {"score": float("-inf"), "round_id": -1, "params_by_subbasin": {}},
+        "leader_j_history": [],
+        "coordination_result": {},
         "leader_latest_best_by_subbasin": {},
-        "leader_token_budget": int(cfg.get("leader_token_budget", 50000)),
         "worker_memories": worker_memories,
         "comm_totals": {"leader_to_worker": 0, "worker_to_leader": 0, "worker_to_worker": 0},
         "mc_round_summaries": {},
-        "mc_vic_rounds": int(mc_cfg.get("vic_rounds", 0)),
-        "mc_rout_rounds": int(mc_cfg.get("rout_rounds", 0)),
-        "mc_n_candidates": int(mc_cfg.get("n_candidates", 5)),
-        "escape_states": {},
+        "escape_states": (initial_escape_states(worker_cfgs)
+                          if cfg.get("method", "MADR") == "SADR" else {}),
         "exploration_results": {},
         "exploration_summary": "",
         "should_continue": True,
-        "force_final_round": False,
-        "best_msn_in_phase": float("-inf"),
-        "rounds_since_improvement_in_phase": 0,
-        # Which model combination's prompts + executor this run uses.
-        # Default "vic_routing" preserves pre-refactor behaviour.
-        "model_combination": cfg.get("model_combination", "vic_routing"),
     }
 
 
@@ -1029,102 +711,10 @@ def check_exploration(state: CalibrationState) -> Dict[str, Any]:
 
 
 def run_exploration(state: CalibrationState) -> Dict[str, Any]:
-    """Run initial exploration (pure code, zero LLM calls).
-
-    If `initial_exploration.seed_from_run` is set in config, reuses a
-    previous run's per-basin exploration JSONs and only rebuilds the
-    summary string — no new VIC simulations are launched.
-    """
-    from .initial_explorer import (
-        run_initial_exploration,
-        format_exploration_summary,
-        _compact_params,
-    )
-
-    cfg = state["team_config"]
-    explore_cfg = cfg.get("initial_exploration", {})
-    output_root = Path(state["output_root"])
-
-    # ── Path A: reuse a previous run's exploration ──
-    seed_run = explore_cfg.get("seed_from_run", "")
-    if seed_run:
-        seed_dir = Path(seed_run)
-        seed_exp_dir = seed_dir / "exploration"
-        if not seed_exp_dir.exists():
-            raise RuntimeError(
-                f"seed_from_run path missing exploration/ folder: {seed_run}"
-            )
-
-        SOIL_KEYS = ["binfilt", "Ds", "Dsmax", "Ws", "soil_d2", "soil_d3"]
-        results: Dict[str, Dict[str, Any]] = {}
-        for sid_file in sorted(seed_exp_dir.glob("*.json")):
-            sid = sid_file.stem
-            if sid.startswith("_"):
-                continue  # skip our own metadata files
-            data = json.load(open(sid_file))
-            samples = data.get("samples", []) or []
-            if samples:
-                sorted_samples = sorted(samples, key=lambda s: s.get("nse", -999), reverse=True)
-                best = sorted_samples[0]
-            else:
-                best = {
-                    "nse": data.get("best_nse", 0),
-                    "params": data.get("best_params", {}),
-                    "label": "seed",
-                }
-            top5 = sorted(samples, key=lambda s: s.get("nse", -999), reverse=True)[:5]
-            top5_nse = [s.get("nse", -999) for s in top5]
-            top5_str = ", ".join(f"{n:.3f}" for n in top5_nse)
-            summary_text = (
-                f"{sid}: best_NSE={best.get('nse', data.get('best_nse', 0)):.4f} "
-                f"({best.get('label', 'seed')}) | top5=[{top5_str}] | "
-                f"params={_compact_params(best.get('params', data.get('best_params', {})), SOIL_KEYS)}"
-            )
-            results[sid] = {
-                "best_params": data.get("best_params", best.get("params", {})),
-                "best_nse": data.get("best_nse", best.get("nse", 0)),
-                "best_metrics": best.get("metrics", {}),
-                "all_results": samples,
-                "n_samples": data.get("n_samples", len(samples)),
-                "summary_text": summary_text,
-            }
-
-        summary = format_exploration_summary(results)
-
-        # Persist a copy in the new run so downstream tooling still sees expected files
-        explore_out = {
-            sid: {"best_nse": r["best_nse"], "best_params": r["best_params"],
-                  "n_samples": r["n_samples"], "summary": r["summary_text"]}
-            for sid, r in results.items()
-        }
-        _write_json(output_root / "initial_exploration.json", explore_out)
-        new_explore_dir = output_root / "exploration"
-        _ensure_dir(new_explore_dir)
-        _write_json(new_explore_dir / "_seed_info.json", {
-            "seed_from_run": str(seed_dir),
-            "basins": list(results.keys()),
-        })
-        for sid, r in results.items():
-            _write_json(new_explore_dir / f"{sid}.json", {
-                "subbasin_id": sid,
-                "n_samples": r["n_samples"],
-                "best_nse": r["best_nse"],
-                "best_params": r["best_params"],
-                "samples": r["all_results"],
-                "_seeded_from": str(seed_dir),
-            })
-
-        print(f"  >>> Exploration reused from seed: {seed_dir.name}")
-        for sid, r in results.items():
-            print(f"      [{sid}] best_NSE={r['best_nse']:.4f}, {r['n_samples']} seed samples")
-        return _to_native({
-            "exploration_results": explore_out,
-            "exploration_summary": summary,
-            "centers": state["centers"],
-        })
-
-    # ── Path B: run new 50-sample exploration (existing logic) ──
+    """Run initial exploration (pure code, zero LLM calls)."""
     shared = _get_shared(state)
+    cfg = state["team_config"]
+    output_root = Path(state["output_root"])
 
     # The explorer needs an orchestrator-like interface
     # We create a lightweight adapter
@@ -1152,12 +742,31 @@ def run_exploration(state: CalibrationState) -> Dict[str, Any]:
 
     adapter = _ExplorerAdapter()
 
-    results = run_initial_exploration(
-        orchestrator=adapter,
-        n_near=int(explore_cfg.get("n_near", 10)),
-        n_random=int(explore_cfg.get("n_random", 20)),
-    )
-    summary = format_exploration_summary(results)
+    from .exploration_reuse import run_exploration_protocol
+    results = run_exploration_protocol(adapter, cfg, output_root)
+    # The exploration reaches the agents in one of two forms: "higher"/"lower" labels
+    # (auxiliary component F) or the highest-NSE samples with their values (R). A dry run
+    # that only makes the samples has neither; auxiliary.check_exploration() refuses any
+    # other run without a form. Both forms are archived where they can be computed.
+    from .prompt_source import get_text as _static_text
+    from .metric_evidence import exploration_top_samples
+    shown = auxiliary.check_exploration(cfg, dry_run=bool(state.get("dry_run", False)))
+    forms = {}
+    builders = {"top_samples": lambda: exploration_top_samples(results, cfg.get("static_input_protocol"))}
+    if model_spec.active().name == "vic_routing":
+        builders["directions"] = lambda: aux_policy.exploration_directions(
+            results, _static_text("aux_exploration_directions_header", cfg.get("static_input_protocol")))
+    sent = {"exploration_directions": "directions", "exploration_samples": "top_samples"}.get(shown, "none")
+    for name, build in builders.items():
+        try:
+            forms[name] = build()
+        except Exception as error:
+            # The archive copy must never stop a run that does not show it.
+            if name == sent:
+                raise
+            forms[name + "_error"] = f"{type(error).__name__}: {error}"
+    summary = forms[sent] if shown else ""
+    _write_json(output_root / "exploration_summary_forms.json", {"sent_to_agents": sent, **forms})
 
     # Save summary
     explore_out = {
@@ -1167,7 +776,7 @@ def run_exploration(state: CalibrationState) -> Dict[str, Any]:
     }
     _write_json(output_root / "initial_exploration.json", explore_out)
 
-    # Save full per-basin exploration results (all 31 samples)
+    # Save full per-basin exploration results (all configured exploration samples)
     explore_dir = output_root / "exploration"
     _ensure_dir(explore_dir)
     for sid, r in results.items():
@@ -1186,30 +795,32 @@ def run_exploration(state: CalibrationState) -> Dict[str, Any]:
     })
 
 
-
 # ---------------------------------------------------------------------------
 # 3. round_start
 # ---------------------------------------------------------------------------
 
 def round_start(state: CalibrationState) -> Dict[str, Any]:
-    """Begin a new calibration round.
-
-    A round is the FINAL force-best round if either:
-      - `force_final_round` flag was set by check_phase_transition_node
-        (last phase ended via patience or max_rounds), OR
-      - the global max_rounds safety cap is reached.
-    """
+    """Begin a new calibration round."""
     round_id = state.get("round_id", 0) + 1
     max_rounds = state["max_rounds"]
-    force_final = state.get("force_final_round", False)
-    is_final = force_final or (round_id >= max_rounds)
+    pipeline = state["phase_pipeline"]
+    phase_idx = state["current_phase_idx"]
+    final_phase_cap = (phase_idx == len(pipeline) - 1 and
+                       state["rounds_in_current_phase"] + 1 >= pipeline[phase_idx]["max_rounds"])
+    is_final = (round_id >= max_rounds or final_phase_cap or state.get("force_final_round", False))
     phase_name = state["current_phase_name"]
 
     print(f"\n{'='*60}")
     print(f"  ROUND {round_id}/{max_rounds}  |  Phase: {phase_name}")
     if is_final:
-        print(f"  ★ FINAL ROUND — using historical best params")
+        print(f"  ★ FINAL ROUND — confirming one highest-mean accepted joint vector")
     print(f"{'='*60}\n")
+
+    confirmation = {}
+    if is_final:
+        receipt = choose_confirmation(state["output_root"], round_id,
+            [w["subbasin_id"] for w in state["worker_cfgs"]])
+        confirmation = {"confirmation_vector": receipt["params_by_subbasin"], "confirmation_receipt": receipt}
 
     # Round directory
     output_root = Path(state["output_root"])
@@ -1220,6 +831,7 @@ def round_start(state: CalibrationState) -> Dict[str, Any]:
     return {
         "round_id": round_id,
         "is_final_round": is_final,
+        **confirmation,
         "round_start_time": _utc_now(),
         "round_dir": str(round_dir),
         "rounds_in_current_phase": state.get("rounds_in_current_phase", 0) + 1,
@@ -1227,7 +839,6 @@ def round_start(state: CalibrationState) -> Dict[str, Any]:
         "round_worker_results": [],
         "batch_worker_results": [],
         "mc_round_summaries": dict(state.get("mc_round_summaries", {})),
-        "force_final_round": False,  # consume the trigger flag
     }
 
 
@@ -1276,27 +887,10 @@ def prepare_batch(state: CalibrationState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def execute_batch_workers(state: CalibrationState) -> Dict[str, Any]:
-    """Execute all workers in the current batch in parallel.
-
-    Uses ThreadPoolExecutor for parallelism (same as original orchestrator).
-    This avoids Send() state-copy overhead.
-    """
+    """Evaluate the current topological batch using the configured concurrency limit."""
     sids = state.get("current_batch_sids", [])
     if not sids:
         return {"batch_worker_results": []}
-
-    # SWAT+ executes jointly: all workers' params go into ONE batched
-    # simulation per strategy (proposals stay per-worker). Non-swat
-    # combinations keep the per-worker path below unchanged.
-    if _is_joint_model(state.get("model_combination", "vic_routing")):
-        if hasattr(_get_shared(state)["vic_executor"], "run_batched"):
-            return _execute_batch_workers_swat(state, sids)
-        logger.warning(
-            "joint model_combination %r but executor %s lacks the run_batched "
-            "interface; falling back to legacy per-worker execution.",
-            state.get("model_combination"),
-            type(_get_shared(state)["vic_executor"]).__name__,
-        )
 
     round_id = state["round_id"]
     shared = _get_shared(state)
@@ -1313,7 +907,11 @@ def execute_batch_workers(state: CalibrationState) -> Dict[str, Any]:
 
     def _run_one_worker(sid):
         worker: WorkerAgent = shared["workers"][sid]
-        center = state["centers"][sid]
+        worker.factual_runtime_progress = {
+            "rounds_in_current_phase": state.get("rounds_in_current_phase"),
+            "phase_history": list(state.get("phase_history", [])),
+        }
+        center = (state["confirmation_vector"] if force_best else state["centers"])[sid]
         radius = state["radii"][sid]
 
         # Restore worker memory
@@ -1321,65 +919,87 @@ def execute_batch_workers(state: CalibrationState) -> Dict[str, Any]:
         if wmem_data:
             worker.memory = WorkerMemory.from_checkpoint(wmem_data)
 
-        # Inject per-basin exploration summary for Worker prompt (matches original TRA)
-        full_explore = state.get("exploration_summary", "")
-        if full_explore:
-            basin_lines = [ln for ln in full_explore.split("\n") if sid in ln]
-            worker._exploration_summary = "\n".join(basin_lines) if basin_lines else ""
-        else:
-            worker._exploration_summary = ""
+        # The Worker receives its own station's line of the exploration summary.
+        from .metric_evidence import station_statistics
+        worker._exploration_summary = station_statistics(state.get("exploration_summary", ""), sid)
 
         # Leader guidance
         prev_decision = state.get("leader_decision")
         guidance = None
         if prev_decision:
             guidance = shared["leader"].get_worker_guidance(prev_decision, sid)
+        require_guidance_identity(state, prev_decision, guidance, sid)
 
-        # Anti-flip
+        # Current execution scope must be known before reading direction evidence.
+        execution_state = dict(state, centers=state["confirmation_vector"]) if force_best else state
+        up_routing_info = _build_upstream_routing_info(sid, execution_state, worker_cfgs)
+        up_soil_info = _build_upstream_soil_info(sid, execution_state, worker_cfgs)
+        context, context_id = context_identity(up_soil_info, up_routing_info)
+        previous_accepted = copy.deepcopy(state.get("accepted_center_records", {}).get(sid))
+        reference = center_reference(state, worker, vic_executor, center, up_soil_info, up_routing_info)
+
+        # Pure filtering; only completed observed experiments update the history.
         raw_hints = guidance.get("param_adjustments", []) if guidance else []
-        direction_history = state.get("direction_history", {})
-        prev_improved = False
-        if round_id > 1:
-            ledger_path = Path(state["output_root"]) / f"{sid}_ledger.jsonl"
-            if ledger_path.exists():
-                last_line = ""
-                with open(ledger_path) as _lf:
-                    for last_line in _lf:
-                        pass
-                if last_line.strip():
-                    try:
-                        prev_improved = json.loads(last_line).get("improved", False)
-                    except json.JSONDecodeError:
-                        pass
-        filtered_hints, _ = _apply_anti_flip(direction_history, sid, raw_hints, prev_improved)
-
+        scope = execution_scope(phase.value, context_id, reference, shared.get("input_fingerprint"))
+        filtered_hints, anti_flip_audit = _apply_anti_flip(
+            state.get("direction_history", {}), sid, raw_hints, scope)
         if guidance:
-            guidance = dict(guidance)
-            guidance["param_adjustments"] = filtered_hints
+            guidance = bind_processed_guidance(guidance, filtered_hints)
 
-        # Upstream info (cama info only for vic_cama_flood; other executors'
-        # run() does not accept the upstream_cama_info kwarg)
-        up_routing_info = _build_upstream_routing_info(sid, state, worker_cfgs)
-        up_soil_info = _build_upstream_soil_info(sid, state, worker_cfgs)
-        up_cama_info = None
-        if state.get("model_combination", "vic_routing") == "vic_cama_flood":
-            up_cama_info = _build_upstream_cama_info(sid, state, worker_cfgs)
+        from .attribution_evidence import before_proposal, write_evidence
+        attribution_before = before_proposal(
+            round_id=round_id, sid=sid, phase=phase.value, previous=previous_accepted, reference=reference,
+            input_fingerprint=shared.get("input_fingerprint"), mode=state.get("mode"), terminal=force_best)
+        worker.current_attribution_evidence = attribution_before
+        write_evidence(round_dir, sid, "before_proposal", attribution_before)
+        worker.current_reference_record = reference
+        worker.factual_metric_record = reference
+        from .current_evidence import prepare as prepare_current_evidence
+        prepare_current_evidence(worker, state, reference, attribution_before)
+        if guidance:
+            guidance = dict(guidance, current_center=dict(center))
+
+        if hasattr(worker, "rule_strategy"):
+            worker.rule_strategy.configure(phase=phase.value,
+                local_round=state["rounds_in_current_phase"],
+                escape_state=state.get("escape_states", {}).get(sid, {}), guidance=guidance)
+
+        def attach_execution(result):
+            context, context_id = context_identity(up_soil_info, up_routing_info)
+            saved = json.loads((round_dir / "results" / f"worker_{sid}.json").read_text())
+            cid = saved.get("winning_candidate_id", 1)
+            detail = next((r for r in saved.get("mc_detail", []) if r["candidate_id"] == cid), None)
+            tag = f"round_{round_id}_mc{cid}_{detail['label']}" if detail else f"round_{round_id}_c1"
+            routing = round_dir / "routing_result" / sid
+            if detail:
+                routing = routing / f"c{cid}_{detail['label']}"
+            result["attribution_before_proposal"] = copy.deepcopy(attribution_before)
+            result.update(center_reference=reference, upstream_context=context, upstream_context_id=context_id,
+                          executed_round_id=round_id, execution_identity={"run_id":round_id*100+cid,"candidate_id":cid,"phase_tag":tag},
+                          routing_result_relative=str(routing.relative_to(Path(state["output_root"]))),
+                          consumed_guidance=copy.deepcopy(guidance),
+                          anti_flip_audit=copy.deepcopy(anti_flip_audit),
+                          consumed_guidance_round_id=(prev_decision or {}).get("round_id"),
+                          executed_phase=phase.value,
+                          consumed_guidance_identity=copy.deepcopy((prev_decision or {}).get("_guidance_identity")))
+            return result
 
         # R1 (no leader decision yet) → exact defaults, skip MC even if enabled
         if use_multi and prev_decision is not None:
             result, mc_line = _run_worker_multi(
                 worker, vic_executor, round_id, center, radius,
                 guidance, round_dir, state.get("mc_n_candidates", 5),
-                phase, up_routing_info, up_soil_info, up_cama_info,
+                phase, up_routing_info, up_soil_info,
+                reuse_identical=state["team_config"].get("reuse_identical_candidates", False),
             )
-            return result, mc_line
+            return attach_execution(result), mc_line
         else:
             result = _run_worker_single(
                 worker, vic_executor, round_id, center, radius,
                 guidance, round_dir, phase, up_routing_info, up_soil_info,
-                up_cama_info, force_best=force_best,
+                force_best=force_best,
             )
-            return result, ""
+            return attach_execution(result), ""
 
     with ThreadPoolExecutor(max_workers=max_parallel) as pool:
         futures = {pool.submit(_run_one_worker, sid): sid for sid in sids}
@@ -1393,21 +1013,15 @@ def execute_batch_workers(state: CalibrationState) -> Dict[str, Any]:
                 nse = result.get("metrics", {}).get("NSE", float("nan"))
                 print(f"    Worker {sid}: NSE={nse:.4f}, score={result.get('score_local', 0):.4f}"
                       f"{'  [MC]' if use_multi else ''}")
+            except ExecutionIntegrityError:
+                for pending in futures:
+                    pending.cancel()
+                raise
             except Exception as e:
                 logger.error("Worker %s failed: %s\n%s", sid, e, traceback.format_exc())
-                batch_results.append({
-                    "subbasin_id": sid,
-                    "station_code": "",
-                    "agent_id": f"worker_{sid}",
-                    "best_params": state["centers"][sid],
-                    "params": state["centers"][sid],
-                    "metrics": {"NSE": float("nan"), "RMSE": float("nan"),
-                               "PBIAS": float("nan")},
-                    "score_local": float("-inf"),
-                    "analysis": f"Worker failed: {e}",
-                    "llm_tokens": {"prompt": 0, "completion": 0, "total": 0},
-                    "duration_sec": 0,
-                })
+                for pending in futures:
+                    pending.cancel()
+                raise
 
     # Store MC summaries
     mc_summaries = dict(state.get("mc_round_summaries", {}))
@@ -1423,44 +1037,40 @@ def execute_batch_workers(state: CalibrationState) -> Dict[str, Any]:
 
 def _run_worker_single(
     worker, vic_executor, round_id, center, radius, guidance,
-    round_dir, phase, up_routing, up_soil, up_cama=None, force_best=False,
+    round_dir, phase, up_routing, up_soil, force_best=False,
 ) -> Dict:
     """Run a single-candidate worker round. Mirrors run_worker_round()."""
+    from .process_trace import capture_snapshot, trace_worker_candidate
     sid = worker.subbasin_id
     t0 = dt.datetime.now(dt.timezone.utc)
-    locked_keys = set(get_locked_keys(phase, model_combination=worker.model_combination))
+    locked_keys = set(get_locked_keys(phase))
     phase_str = phase.value
     worker_tokens = {"prompt": 0, "completion": 0, "total": 0}
-    reasoning = ""              # populated only when the LLM is called
-    leader_context = ""         # populated only when guidance is present
+    proposal_snapshot = None
+    trace_reasoning = ""
+    trace_context = ""
+    trace_branch = "force_best" if force_best else "exact_center_no_guidance"
 
     if force_best:
-        best_record = worker.ledger.get_best_params()
-        if best_record and best_record.get("params"):
-            candidate_list = [dict(best_record["params"])]
-            reasoning = "force_best: reused historical best params per basin"
-        else:
-            candidate_list = [dict(center)]
-            reasoning = "force_best: no ledger history, used current center"
-    elif (guidance and guidance.get("param_adjustments")) or round_id > 1:
-        if guidance and guidance.get("param_adjustments"):
-            priority = guidance.get("priority_focus", "")
-            adj_hints = guidance.get("param_adjustments", [])
-            hint_strs = [
-                f"{a.get('param', '?')}: {a.get('direction', '?')} ({a.get('magnitude', '')})"
-                for a in adj_hints[:4]
-            ]
-            leader_context = f"{priority}. Hints: {', '.join(hint_strs)}" if hint_strs else priority
-        else:
-            # No leader hints this round: still ask the Worker LLM so the
-            # round isn't wasted re-running the identical center params.
-            priority = guidance.get("priority_focus", "") if guidance else ""
-            no_hint_note = ("No specific leader guidance this round; propose your "
-                            "own adjustment based on your diagnosis history.")
-            leader_context = f"{priority}. {no_hint_note}" if priority else no_hint_note
+        candidate_list = [dict(center)]
+    elif guidance is not None and hasattr(worker, "rule_strategy"):
+        candidate_list, proposal_snapshot = worker.rule_strategy.single(worker, center, phase_str, radius)
+        trace_reasoning = proposal_snapshot["reasoning"]
+        trace_context = render_worker_plan(guidance, phase=phase_str,
+            static_input_protocol=getattr(worker,"static_input_protocol",None),
+            context_delivery_protocol=getattr(worker,"context_delivery_protocol",None))
+        trace_branch = proposal_snapshot["branch"]
+        from .process_trace import record_worker_proposal
+        record_worker_proposal(worker, proposal_snapshot)
+    elif guidance is not None:
+        # A valid empty action list is still a Leader plan. The MADR Worker
+        # reviews local evidence and supplies this scheduled proposal (possibly
+        # an explicit hold), as it already does in multi-candidate rounds.
+        leader_context = render_worker_plan(guidance, phase=phase_str, static_input_protocol=getattr(worker, "static_input_protocol", None), context_delivery_protocol=getattr(worker, "context_delivery_protocol", None))
 
-        # Pass historical best metrics (matching center params) instead of last round metrics
-        best_record = worker.ledger.get_best_params()
+        # Pass the measured current-center metrics in the actual upstream background
+        best_record = getattr(worker, "current_reference_record", None)
+        worker.factual_metric_record = best_record
         best_metrics = best_record.get("metrics", {}) if best_record else {}
 
         candidate_list, reasoning, worker_tokens = worker.propose_params(
@@ -1470,18 +1080,20 @@ def _run_worker_single(
             phase=phase_str,
             leader_context=leader_context,
         )
+        proposal_snapshot = capture_snapshot(getattr(worker, "last_proposal_trace", None), round_dir)
+        trace_reasoning, trace_context = reasoning, leader_context
+        trace_branch = (proposal_snapshot or {}).get("branch", "worker_proposal")
     else:
         # Round 1 (no guidance): use exact default params with zero noise
         candidate_list = [dict(center)]
-        reasoning = "R1 baseline: default params (no LLM call this round)"
 
+    candidate_before_locks = capture_snapshot(candidate_list[0], round_dir)
     for cand in candidate_list:
         for k in locked_keys:
             cand[k] = center.get(k, cand.get(k, 0))
         cand.update(normalize_params(cand, worker.ranges))
 
     params = candidate_list[0]
-    cama_kwargs = {"upstream_cama_info": up_cama} if up_cama is not None else {}
     ok, metrics = vic_executor.run(
         subbasin_id=sid,
         run_id=round_id * 100 + 1,
@@ -1490,20 +1102,44 @@ def _run_worker_single(
         phase_tag=f"round_{round_id}_c1",
         upstream_routing_info=up_routing,
         upstream_soil_info=up_soil,
-        **cama_kwargs,
     )
-    score = _score_row(metrics) if ok else float("-inf")
+    score = candidate_score(ok, metrics)
     duration = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
 
-    # Save routing result (executor knows its own output layout)
-    if ok:
-        vic_executor.copy_routing_artifacts(sid, round_dir / "routing_result" / sid)
+    record_worker_recovery_slot(worker, round_id=round_id, phase=phase_str, candidate_id=1,
+        branch=trace_branch, proposal=proposal_snapshot,
+        reason=(proposal_snapshot or {}).get("fallback_reason"), ok=ok)
+    trace_worker_candidate(
+        round_dir, round_id, worker, params, metrics, ok, phase=phase_str,
+        branch=trace_branch, candidate_before_locks=candidate_before_locks,
+        reasoning=trace_reasoning, leader_context=trace_context,
+        fallback_reason=(proposal_snapshot or {}).get("fallback_reason"),
+        proposal_trace=proposal_snapshot, guidance=guidance,
+    )
+
+    experiment = candidate_record(
+        round_id=round_id, sid=sid, candidate_number=1, phase=phase_str,
+        branch=trace_branch, guidance=guidance, proposal=proposal_snapshot,
+        before_locks=candidate_before_locks, effective_params=params, metrics=metrics, ok=ok,
+        trial_source="Leader" if hasattr(worker,"rule_strategy") else "Worker", reasoning=trace_reasoning, worker_context=trace_context,
+        history_feedbacks=getattr(getattr(worker, "memory", None), "history", []),
+        base_record=getattr(worker, "current_reference_record", None), up_soil=up_soil, up_routing=up_routing,
+    )
+    write_contract(round_dir, f"{sid}_c1", experiment)
+
+    # Save routing result
+    vic_cfg = vic_executor._vic_configs.get(sid)
+    if ok and vic_cfg:
+        src = Path(vic_cfg.base_output_dir) / f"{sid}_calibration_ai" / "current_run" / "routing_result"
+        if src.exists():
+            dst = round_dir / "routing_result" / sid
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(str(src), str(dst))
 
     _write_json(round_dir / "results" / f"worker_{sid}.json", {
         "round_id": round_id, "subbasin_id": sid,
         "result": {"params": params, "metrics": metrics, "ok": ok, "score_local": round(score, 6)},
-        "reasoning": reasoning,
-        "leader_context_received": leader_context,
         "llm_tokens": worker_tokens,
         "duration_sec": round(duration, 3),
     })
@@ -1516,63 +1152,106 @@ def _run_worker_single(
         "params": params,
         "metrics": metrics,
         "score_local": round(score, 6),
-        "analysis": "1-candidate run.",
+        "ok": ok,
+        "experiment_feedback": selected_feedback(experiment),
+        "analysis": trace_reasoning if hasattr(worker,"rule_strategy") else "1-candidate run.",
         "llm_tokens": worker_tokens,
         "duration_sec": round(duration, 3),
     }
 
 
+def _keep_candidate_routing(round_dir, sid, slot, label, vic_cfg=None, reused=None):
+    """Keep a candidate's routing output under round_dir/routing_result/<station>/c<slot>_<label>.
+
+    The station's working directory holds the output of the evaluation that ran last. A slot
+    that reuses an earlier slot's evaluation (reused = that slot's number and label) copies
+    what was kept for that slot instead: the working directory may hold another candidate by then."""
+    if not vic_cfg:
+        return None
+    kept = Path(round_dir) / "routing_result" / sid
+    src = (kept / f"c{reused[0]}_{reused[1]}" if reused else
+           Path(vic_cfg.base_output_dir) / f"{sid}_calibration_ai" / "current_run" / "routing_result")
+    if not src.exists():
+        return None
+    dst = kept / f"c{slot}_{label}"
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(str(src), str(dst))
+    return dst
+
+
 def _run_worker_multi(
     worker, vic_executor, round_id, center, radius, guidance,
-    round_dir, n_candidates, phase, up_routing, up_soil, up_cama=None,
+    round_dir, n_candidates, phase, up_routing, up_soil, reuse_identical=False,
 ) -> Tuple[Dict, str]:
-    """Run multi-candidate worker round (TRAv2: LLM-based).
+    """Evaluate a configured set of LLM-proposed candidates.
 
-    1. Call Worker LLM n_candidates times (conservative / moderate / bold).
-    2. Each call produces a full parameter set directly.
-    3. Run all candidates through VIC and pick the best.
-    4. Record which strategy won — fed back in next round's history.
-    """
-    MC_STRATEGIES = ["conservative", "moderate", "bold", "exploratory", "reverse"]
+Each slot requests its assigned proposal strategy. Unusable proposals follow
+the configured failure policy. The executor enforces phase constraints and
+selects the best valid result; feedback retains effective parameters and ties.
+
+Every slot is evaluated, repeated parameters included. With reuse_identical (the
+team setting reuse_identical_candidates, off by default), a slot whose effective
+parameters equal those of an earlier successful slot of this call takes that
+slot's result instead of running the model again: same station, parameters and
+upstream state. Every slot keeps its own record; the reused one names its source.
+Selection is unchanged, because equal scores resolve to the earlier slot."""
+    from .process_trace import capture_snapshot, trace_worker_candidate
+    from .prompt_source import mc_strategies
+    MC_STRATEGIES = list(mc_strategies())
+    if isinstance(n_candidates, bool) or not isinstance(n_candidates, int) or not 1 <= n_candidates <= len(MC_STRATEGIES):
+        raise ValueError(f"MADR MC n_candidates must be an integer from 1 to {len(MC_STRATEGIES)}")
 
     sid = worker.subbasin_id
     t0 = dt.datetime.now(dt.timezone.utc)
-    locked_keys = set(get_locked_keys(phase, model_combination=worker.model_combination))
+    locked_keys = set(get_locked_keys(phase))
     phase_str = phase.value
-    total_tokens = {"prompt": 0, "completion": 0, "total": 0}
+    total_tokens = {"prompt": 0, "completion": 0, "total": 0, "unknown_usage_attempts": 0}
 
     # ── Step 1: Build leader context ──
-    leader_context = ""
-    if guidance:
-        priority = guidance.get("priority_focus", "")
-        adj_hints = guidance.get("param_adjustments", [])
-        hint_strs = [
-            f"{a.get('param', '?')}: {a.get('direction', '?')} ({a.get('magnitude', '')})"
-            for a in adj_hints[:4]
-        ]
-        leader_context = f"{priority}. Hints: {', '.join(hint_strs)}" if hint_strs else priority
+    leader_context = render_worker_plan(guidance, phase=phase_str, static_input_protocol=getattr(worker, "static_input_protocol", None), context_delivery_protocol=getattr(worker, "context_delivery_protocol", None))
 
     # Historical best metrics for LLM context
-    best_record = worker.ledger.get_best_params()
+    best_record = getattr(worker, "current_reference_record", None)
+    worker.factual_metric_record = best_record
     best_metrics = best_record.get("metrics", {}) if best_record else {}
 
     # ── Step 2: Call Worker LLM n_candidates times with different strategies ──
     strategies = MC_STRATEGIES[:n_candidates]
     candidates = []
+    candidate_traces = []
+
+    def locked_params(candidate):
+        params = dict(candidate)
+        for key in locked_keys:
+            params[key] = center[key]
+        return normalize_params(params, worker.ranges)
+
+    if hasattr(worker, "rule_strategy"):
+        generated = worker.rule_strategy.multi(worker, center, phase_str, n_candidates)
+        strategies = []
+        for candidate, label, proposal in generated:
+            candidates.append((candidate, label))
+            candidate_traces.append({"proposal_trace": proposal, "reasoning": proposal["reasoning"],
+                "leader_context": leader_context, "source": proposal["source"],
+                "branch": proposal["branch"], "fallback_reason": None, "slot_recovery": None})
 
     for strategy in strategies:
-        strategy_context = f"{leader_context}\n[Strategy: {strategy} — "
-        if strategy == "conservative":
-            strategy_context += "make small, safe adjustments to 1-2 params only]"
-        elif strategy == "moderate":
-            strategy_context += "make moderate adjustments to 2-3 key params]"
-        elif strategy == "bold":
-            strategy_context += "make large, aggressive adjustments to address main issues]"
-        elif strategy == "exploratory":
-            strategy_context += "try a different direction than previous rounds]"
-        else:
-            strategy_context += "reverse a previous change that may have hurt performance]"
+        from .prompt_source import get_text, render_static
+        source_protocol = getattr(worker, "static_input_protocol", None)
+        section = "graph_mc_" + strategy
+        strategy_context = render_static("graph_mc_strategy", protocol=source_protocol,
+            leader_context=leader_context, strategy=strategy,
+            instruction=get_text(section, protocol=source_protocol))
 
+        # Only a newly produced trace belongs to this slot. A call that fails
+        # before entering WorkerAgent must not inherit the preceding call_id.
+        prior_trace = getattr(worker, "last_proposal_trace", None)
+        prior_trace_ids = (prior_trace.get("call_id"), prior_trace.get("proposal_id")) if isinstance(prior_trace, dict) else None
+        reasoning = ""
+        failure_reason = None
+        error_type = None
+        cand = None
         try:
             cand_list, reasoning, wtokens = worker.propose_params(
                 round_id=round_id,
@@ -1585,72 +1264,168 @@ def _run_worker_multi(
                 total_tokens[k] += wtokens.get(k, 0)
             if cand_list:
                 cand = cand_list[0]
-                candidates.append((cand, strategy, reasoning))
-                logger.info("Worker %s MC-%s proposal: %s", sid, strategy,
-                            {k: round(v, 4) for k, v in cand.items()}.__repr__()[:120])
+                # Validate execution after phase locks without consuming RNG or
+                # changing the original proposal preserved below for auditing.
+                failure_reason = "invalid_worker_proposal"
+                locked_params(cand)
+                failure_reason = None
             else:
-                logger.warning("Worker %s MC-%s returned empty, skipping.", sid, strategy)
+                failure_reason = "empty_worker_proposal"
+        except ExecutionIntegrityError:
+            raise
         except Exception as e:
-            logger.warning("Worker %s MC-%s failed (%s), skipping.", sid, strategy, e)
+            failure_reason = failure_reason or "worker_proposal_exception"
+            error_type = type(e).__name__
 
-    # Fallback: if all LLM calls failed, use center as single candidate
-    if not candidates:
-        logger.warning("Worker %s all MC proposals failed, using center as fallback.", sid)
-        candidates = [(dict(center), "fallback", "all MC LLM calls failed; using current center")]
+        current_trace = getattr(worker, "last_proposal_trace", None)
+        current_trace_ids = (current_trace.get("call_id"), current_trace.get("proposal_id")) if isinstance(current_trace, dict) else None
+        fresh_trace = current_trace is not prior_trace or current_trace_ids != prior_trace_ids
+        # Source labels enter the next Leader context. Read live call metadata,
+        # not the archival copy: a failed recorder must not change that feedback.
+        proposal = current_trace if fresh_trace and isinstance(current_trace, dict) else {}
+        branch = proposal.get("branch", "worker_proposal_unclassified")
+        fallback_reason = proposal.get("fallback_reason")
+        proposal_snapshot = capture_snapshot(current_trace, round_dir) if fresh_trace else None
+        source = "llm" if branch == "llm_proposal" else (
+            "neutral_fallback" if branch == "neutral_fallback" else "worker_proposal_unclassified")
+        recovery = None
+        if failure_reason is not None:
+            # Ordinary proposal failures consume a slot, never remove it. The
+            # configured helper supplies a recorded replacement for this slot.
+            # Process-control BaseExceptions deliberately propagate.
+            recovery = {"proposal_failure_reason": failure_reason,
+                        "proposal_error_type": error_type}
+            fallback_reason = failure_reason
+            logger.warning("Worker %s MC-%s recovering slot: %s (%s)",
+                           sid, strategy, failure_reason, error_type or "no_exception")
+            try:
+                fallback_list = worker._fallback_execute(center, phase_str)
+                if not fallback_list:
+                    recovery["fallback_failure_reason"] = "empty_neutral_fallback"
+                    raise ValueError("empty neutral fallback")
+                cand = fallback_list[0]
+                recovery["fallback_failure_reason"] = "invalid_neutral_fallback"
+                locked_params(cand)
+                recovery.pop("fallback_failure_reason", None)
+                branch = "graph_neutral_fallback"
+                source = "neutral_fallback"
+                reasoning = "Hold fallback repeats the accepted center for this MC strategy slot."
+            except ExecutionIntegrityError:
+                raise
+            except Exception as e:
+                recovery.setdefault("fallback_failure_reason", "neutral_fallback_exception")
+                recovery["fallback_error_type"] = type(e).__name__
+                # Repeated centers are allowed and are still evaluated in each
+                # slot. If even this center is not executable, fail explicitly.
+                cand = dict(center)
+                try:
+                    locked_params(cand)
+                except Exception:
+                    raise RuntimeError("MADR MC slot recovery has no executable center") from None
+                branch = "graph_center_fallback"
+                source = "center_fallback"
+                reasoning = "The neutral fallback was unavailable; the current center fills this MC strategy slot."
+                logger.warning("Worker %s MC-%s using center: %s (%s)",
+                               sid, strategy, recovery["fallback_failure_reason"], type(e).__name__)
+
+        candidates.append((cand, strategy))
+        candidate_traces.append({"proposal_trace": proposal_snapshot,
+                                 "reasoning": reasoning, "leader_context": strategy_context,
+                                 "source": source, "branch": branch,
+                                 "fallback_reason": fallback_reason, "slot_recovery": recovery})
+        logger.info("Worker %s MC-%s candidate source: %s", sid, strategy, source)
 
     # ── Step 3: Evaluate all candidates ──
-    cama_kwargs = {"upstream_cama_info": up_cama} if up_cama is not None else {}
     eval_results = []
-    for i, (params, label, reasoning) in enumerate(candidates):
-        ok, metrics = vic_executor.run(
-            subbasin_id=sid,
-            run_id=round_id * 100 + i + 1,
-            candidate_id=i + 1,
-            params=params,
-            phase_tag=f"round_{round_id}_mc{i+1}_{label}",
-            upstream_routing_info=up_routing,
-            upstream_soil_info=up_soil,
-            **cama_kwargs,
-        )
-        # Save this candidate's routing result before next run overwrites it
-        if ok:
-            vic_executor.copy_routing_artifacts(
-                sid,
-                round_dir / "routing_result" / sid,
-                candidate_tag=f"c{i+1}_{label}",
+    vic_cfg = vic_executor._vic_configs.get(sid)
+    reuse_identical = bool(reuse_identical) and hasattr(vic_executor, "reuse_candidate")
+    evaluated = {}  # effective parameters -> first slot that evaluated them successfully
+    for i, (params, label) in enumerate(candidates):
+        before_locks = capture_snapshot(params, round_dir)
+        params = locked_params(params)
+        tag = f"round_{round_id}_mc{i+1}_{label}"
+        signature = json.dumps(params, sort_keys=True)
+        source = evaluated.get(signature) if reuse_identical else None
+        if source is None:
+            ok, metrics = vic_executor.run(
+                subbasin_id=sid,
+                run_id=round_id * 100 + i + 1,
+                candidate_id=i + 1,
+                params=params,
+                phase_tag=tag,
+                upstream_routing_info=up_routing,
+                upstream_soil_info=up_soil,
             )
+            if ok:
+                evaluated.setdefault(signature, i)
+                # Save this candidate's routing result before next run overwrites it
+                _keep_candidate_routing(round_dir, sid, i + 1, label, vic_cfg=vic_cfg)
+        else:
+            first = eval_results[source]
+            ok, metrics = True, copy.deepcopy(first["metrics"])
+            vic_executor.reuse_candidate(
+                subbasin_id=sid, run_id=round_id * 100 + i + 1, candidate_id=i + 1, params=params,
+                phase_tag=tag, metrics=metrics,
+                source={"run_id": round_id * 100 + source + 1, "candidate_id": source + 1,
+                        "phase_tag": f"round_{round_id}_mc{source+1}_{first['label']}"},
+                upstream_routing_info=up_routing, upstream_soil_info=up_soil,
+            )
+            _keep_candidate_routing(round_dir, sid, i + 1, label, vic_cfg=vic_cfg,
+                                    reused=(source + 1, first["label"]))
         nse = metrics.get("NSE", float("-inf")) if ok else float("-inf")
-        score = _score_row(metrics) if ok else float("-inf")
+        score = candidate_score(ok, metrics)
+        trace = candidate_traces[i]
         eval_results.append({
             "idx": i, "params": params, "metrics": metrics,
             "ok": ok, "score": score, "nse": nse, "label": label,
-            "reasoning": reasoning,
+            "source": trace["source"], "branch": trace["branch"],
+            "fallback_reason": trace["fallback_reason"], "slot_recovery": trace["slot_recovery"],
+            "reused_from": None if source is None else source + 1,
         })
-        print(f"    [{sid}] MC candidate {i+1}/{len(candidates)} ({label}): NSE={nse:.4f}")
+        experiment = candidate_record(
+            round_id=round_id, sid=sid, candidate_number=i + 1, phase=phase_str,
+            branch=trace["branch"], guidance=guidance, proposal=trace["proposal_trace"],
+            before_locks=before_locks, effective_params=params, metrics=metrics, ok=ok,
+            trial_source="Leader" if hasattr(worker,"rule_strategy") else "Worker", reasoning=trace["reasoning"], worker_context=trace["leader_context"],
+            history_feedbacks=getattr(getattr(worker, "memory", None), "history", []),
+            base_record=best_record, up_soil=up_soil, up_routing=up_routing,
+            execution_details={"strategy": label, "slot_recovery": trace["slot_recovery"],
+                               **({} if source is None else {"evaluation_reused_from_candidate": source + 1})},
+        )
+        eval_results[-1]["experiment"] = experiment
+        write_contract(round_dir, f"{sid}_c{i + 1}", experiment)
+        record_worker_recovery_slot(worker, round_id=round_id, phase=phase_str, candidate_id=i + 1,
+            branch=trace["branch"], proposal=trace["proposal_trace"],
+            slot_recovery=trace["slot_recovery"], reason=trace["fallback_reason"], ok=ok)
+        trace_worker_candidate(
+            round_dir, round_id, worker, params, metrics, ok, candidate_id=i + 1,
+            label=label, phase=phase_str, candidate_before_locks=before_locks,
+            branch=trace["branch"], fallback_reason=trace["fallback_reason"],
+            proposal_trace=trace["proposal_trace"], reasoning=trace["reasoning"],
+            leader_context=trace["leader_context"], guidance=guidance,
+            candidate_source=trace["source"], slot_recovery=trace["slot_recovery"],
+            proposal_trace_role="attempted_proposal" if trace["slot_recovery"] else "selected_proposal",
+        )
+        print(f"    [{sid}] MC candidate {i+1}/{len(candidates)} ({label}): NSE={nse:.4f}"
+              + ("" if source is None else f"  [same parameters as candidate {source+1}; not run again]"))
 
     eval_results.sort(key=lambda x: x["score"], reverse=True)
     best = eval_results[0]
 
-    step_parts = [f"{r['label']}→{r['nse']:.3f}" for r in eval_results]
-    summary_line = f"{sid}: best={best['label']}, " + ", ".join(step_parts)
+    step_parts = [f"{r['label']}" + (f"[{r['source']}]" if r['source'] != "llm" else "")
+                  + f"→{r['nse']:.3f}" for r in eval_results]
+    from .phase_mc_feedback import format_mc_summary
+    selection_text = format_mc_summary(eval_results, best)
+    summary_line = f"{sid}: {selection_text}, " + ", ".join(step_parts)
+    sources = {trace["source"] for trace in candidate_traces}
+    source_summary = "LLM" if sources == {"llm"} else (
+        "neutral_fallback" if sources <= {"neutral_fallback", "center_fallback"} else (
+            "unclassified" if sources == {"worker_proposal_unclassified"} else "mixed"))
+
+    if hasattr(worker, "rule_strategy"):
+        source_summary = "escape_rule" if worker.rule_strategy.escape else "rule_worker"
 
     duration = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
-
-    # Build mc_detail with full metrics so post_round_diagnostics can derive
-    # a per-candidate DiagnosisResult for every alternative, not just the winner.
-    mc_detail = [
-        {
-            "idx": r["idx"] + 1,
-            "label": r["label"],
-            "nse": r["nse"],
-            "score": r["score"],
-            "ok": r.get("ok", True),
-            "params": r["params"],
-            "metrics": r.get("metrics", {}),
-            "reasoning": r.get("reasoning", ""),
-        }
-        for r in eval_results
-    ]
 
     result = {
         "subbasin_id": sid,
@@ -1660,11 +1435,11 @@ def _run_worker_multi(
         "params": best["params"],
         "metrics": best["metrics"],
         "score_local": round(best["score"], 6),
-        "analysis": f"MC({len(candidates)},LLM): best={best['label']}",
+        "ok": best["ok"],
+        "experiment_feedback": selected_feedback(best["experiment"], [r["experiment"] for r in sorted(eval_results, key=lambda r: r["idx"])]),
+        "analysis": f"MC({len(candidates)},{source_summary}): {selection_text}",
         "llm_tokens": total_tokens,
         "duration_sec": round(duration, 3),
-        "mc_detail": mc_detail,
-        "leader_context_received": leader_context,
     }
 
     _ensure_dir(round_dir / "results")
@@ -1672,10 +1447,11 @@ def _run_worker_multi(
         "round_id": round_id, "subbasin_id": sid,
         "result": {"params": best["params"], "metrics": best["metrics"],
                    "ok": best["ok"], "score_local": round(best["score"], 6)},
-        "winning_strategy": best["label"],
-        "winning_reasoning": best.get("reasoning", ""),
-        "leader_context_received": leader_context,
-        "mc_detail": mc_detail,
+        "winning_candidate_id": best["idx"] + 1,
+        "mc_detail": [{"candidate_id": r["idx"] + 1, "label": r["label"], "nse": r["nse"], "score": r["score"], "params": r["params"], "ok": r["ok"], "metrics": r["metrics"],
+                       "source": r["source"], "branch": r["branch"], "fallback_reason": r["fallback_reason"], "slot_recovery": r["slot_recovery"],
+                       **({} if r["reused_from"] is None else {"evaluation_reused_from_candidate": r["reused_from"]})}
+                      for r in eval_results],
         "llm_tokens": total_tokens,
         "duration_sec": round(duration, 3),
     })
@@ -1683,840 +1459,91 @@ def _run_worker_multi(
     return result, summary_line
 
 
-def _swat_pick_joint_strategy(
-    per_strategy: List[Dict[str, Tuple[bool, Dict[str, float]]]],
-    sids: List[str],
-    sel_metric: str,
-    leader_score,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Score each joint SWAT strategy and pick the basin-wide best.
-
-    sel_metric "mean_nse" (default) reproduces the legacy selection
-    byte-for-byte; "j_total" scores each strategy with the leader's exact
-    objective — `leader_score` is LeaderAgent.compute_global_score (the
-    reference implementation in leader_agent.py: J = w_mean_nse·mean(NSE)
-    − w_consistency·mean(|peak_ratio−1|, |lowflow_ratio−1|), NaN-safe),
-    passed in so weights and NaN-skipping stay single-sourced. Eligibility
-    (joint run ok + finite NSE on every site) is metric-independent.
-    Returns (strategy_stats, best_stat).
-    """
-    strategy_stats = []
-    for k in range(len(per_strategy)):
-        nses = []
-        for sid in sids:
-            ok, metrics = per_strategy[k][sid]
-            k_nse = metrics.get("NSE", float("nan"))
-            if ok and math.isfinite(k_nse):
-                nses.append(k_nse)
-        stat = {
-            "idx": k,
-            "eligible": len(nses) == len(sids),
-            "n_valid": len(nses),
-            "mean_nse": (sum(nses) / len(nses)) if nses else float("-inf"),
-        }
-        if sel_metric == "j_total":
-            stat["score"] = leader_score(
-                [{"subbasin_id": sid, "metrics": per_strategy[k][sid][1]}
-                 for sid in sids])[0]
-        else:
-            stat["score"] = stat["mean_nse"]
-        strategy_stats.append(stat)
-    eligible_stats = [s for s in strategy_stats if s["eligible"]]
-    if eligible_stats:
-        best_stat = max(eligible_stats, key=lambda s: s["score"])
-    else:
-        # No strategy succeeded on every site: keep the most complete run
-        # (tie-break by partial score) and let failed sites' NaN metrics
-        # flow through so the round is marked invalid downstream.
-        best_stat = max(strategy_stats, key=lambda s: (s["n_valid"], s["score"]))
-    return strategy_stats, best_stat
-
-
-def _swat_update_best_bundle(
-    state: CalibrationState,
-    batch_results: List[Dict[str, Any]],
-    centers: Dict[str, Dict[str, float]],
-    leader_score,
-) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """Watershed-level joint best bundle acceptance (SWAT rounds only).
-
-    Builds this round's candidate bundle from the adopted joint strategy
-    (all workers share one k*; see _execute_batch_workers_swat) and accepts
-    or rejects it AS A WHOLE against the stored state["swat_best_bundle"],
-    compared on the metric named by team_config.mc_selection_metric — the
-    SAME key that governs intra-round k* selection, so the two criteria can
-    never diverge. j_total comes from LeaderAgent.compute_global_score
-    exactly as _swat_pick_joint_strategy uses it; both j_total and mean_nse
-    are always recorded. A candidate with any non-finite station NSE, or a
-    non-finite selection score, never wins. Accepted → EVERY center adopts
-    the bundle's params; rejected → EVERY center is re-pinned to the
-    previous bundle (mixed-round centers are impossible). With no stored
-    bundle (fresh run or a resumed pre-bundle checkpoint), the first
-    completed round with a finite score seeds the bundle.
-
-    Mutates `centers` in place; returns (bundle, accepted).
-    """
-    sids = [r["subbasin_id"] for r in batch_results]
-    params_by_sid = {}
-    metrics_by_sid = {}
-    for r in batch_results:
-        sid = r["subbasin_id"]
-        params_by_sid[sid] = dict(r.get("best_params") or r.get("params") or {})
-        metrics_by_sid[sid] = dict(r.get("metrics") or {})
-    nses = []
-    for sid in sids:
-        try:
-            nse = float(metrics_by_sid[sid].get("NSE", float("nan")))
-        except (TypeError, ValueError):
-            nse = float("nan")
-        if math.isfinite(nse):
-            nses.append(nse)
-    eligible = len(nses) == len(sids)
-    j_total = leader_score(
-        [{"subbasin_id": sid, "metrics": metrics_by_sid[sid]} for sid in sids])[0]
-    candidate = {
-        "round_id": state["round_id"],
-        # Single-candidate rounds carry no global_strategy_index; the one
-        # (and only) joint run is strategy 1 by construction.
-        "strategy_index": batch_results[0].get("global_strategy_index", 1),
-        "params_by_sid": params_by_sid,
-        "metrics_by_sid": metrics_by_sid,
-        "mean_nse": (sum(nses) / len(nses)) if nses else float("-inf"),
-        "j_total": j_total,
-    }
-
-    sel_metric = str(state["team_config"].get("mc_selection_metric", "mean_nse"))
-    if sel_metric not in ("mean_nse", "j_total"):
-        sel_metric = "mean_nse"
-    try:
-        cand_score = float(candidate[sel_metric])
-    except (TypeError, ValueError):
-        cand_score = float("nan")
-    cand_ok = eligible and math.isfinite(cand_score)
-
-    prev = state.get("swat_best_bundle")
-    if prev is None:
-        accepted = cand_ok
-    else:
-        try:
-            prev_score = float(prev.get(sel_metric, float("-inf")))
-        except (TypeError, ValueError):
-            prev_score = float("-inf")
-        if not math.isfinite(prev_score):
-            prev_score = float("-inf")
-        accepted = cand_ok and cand_score > prev_score
-
-    bundle = candidate if accepted else prev
-    # Centers follow the bundle as a whole: the accepted round's params for
-    # every worker, or the previous bundle's params for every worker.
-    if bundle is not None:
-        param_ranges = state["param_ranges"]
-        for sid, params in bundle.get("params_by_sid", {}).items():
-            if sid in centers and params:
-                centers[sid] = normalize_params(dict(params), param_ranges)
-    return bundle, accepted
-
-
-def _build_probe_specs(
-    probe_names: List[str],
-    param_ranges: Dict[str, Any],
-    centers: Dict[str, Dict[str, float]],
-    sids: List[str],
-    phase_radius: Dict[str, Any],
-    top_radius: Dict[str, Any],
-    locked_keys: set,
-) -> List[Dict[str, Any]]:
-    """Build deterministic single-parameter probe strategies (probe_params).
-
-    Strategy k perturbs EXACTLY ONE listed parameter away from each worker's
-    current center. Delta is the phase-level ``initial_radius`` value for
-    that param if present, else the top-level ``initial_radius`` value, else
-    15% of the range span. Direction is upward unless any worker's center
-    sits within one delta of the upper bound (the probe would just clamp
-    there), in which case downward. Params with no range, a frozen range
-    (lo == hi), or a phase lock are skipped with a warning.
-
-    Returns [{"param", "delta", "sign", "label"}, ...] in listed order.
-    """
-    specs: List[Dict[str, Any]] = []
-    for name in probe_names:
-        bounds = param_ranges.get(name)
-        if bounds is None:
-            logger.warning("probe_params: %s has no range; skipped.", name)
-            continue
-        lo, hi = float(bounds[0]), float(bounds[1])
-        if lo == hi:
-            logger.warning(
-                "probe_params: %s is frozen (lo==hi==%g); skipped.", name, lo)
-            continue
-        if name in locked_keys:
-            logger.warning(
-                "probe_params: %s is locked in this phase; skipped.", name)
-            continue
-        delta = phase_radius.get(name, top_radius.get(name))
-        delta = abs(float(delta)) if delta is not None else 0.15 * (hi - lo)
-        sign = 1.0
-        if any(float(centers[sid].get(name, (lo + hi) / 2)) + delta > hi
-               for sid in sids):
-            sign = -1.0
-        label = f"probe:{name}{'+' if sign > 0 else '-'}{delta:g}"
-        specs.append(
-            {"param": name, "delta": delta, "sign": sign, "label": label})
-    return specs
-
-
-def _execute_batch_workers_swat(state: CalibrationState, sids: List[str]) -> Dict[str, Any]:
-    """SWAT+ joint execution path.
-
-    Worker PROPOSALS stay per-worker (parallel LLM calls, leader guidance,
-    anti-flip, phase locks — same as the legacy path). EXECUTION is joint:
-    one batched SWAT+ simulation per strategy index applies every worker's
-    k-th candidate on mutually exclusive HRU sets (executor.run_batched),
-    so metrics come from ONE unified parameter field. A single strategy
-    index k* is then chosen basin-wide (best mean NSE across all sites by
-    default; team_config.mc_selection_metric="j_total" selects by the
-    leader's J objective instead — see _swat_pick_joint_strategy),
-    and EVERY worker adopts its own params and metrics from that same
-    joint run — mixing k's across workers would build a parameter field
-    that was never simulated. The final force-best round runs one
-    batched simulation with every worker's historical best params.
-
-    Probe mode (optional): when the current phase's raw
-    ``phase_config.pipeline[i]`` entry carries ``probe_params``, MC rounds
-    replace worker LLM proposals with deterministic single-parameter probes
-    of the current centers (see _build_probe_specs) for empirical direction
-    verification; execution, global-k* selection, and center adoption are
-    unchanged, and a per-probe dNSE summary (vs each site's center baseline:
-    the accepted joint bundle's NSE when a bundle exists, else the ledger
-    best) is appended to mc_round_summaries plus a probe_responses JSON in
-    the round's results dir. probe_params applies to this SWAT joint path
-    ONLY; the vic_routing per-worker MC path does not read it.
-    """
-    MC_STRATEGIES = ["conservative", "moderate", "bold", "exploratory", "reverse"]
-
-    round_id = state["round_id"]
-    shared = _get_shared(state)
-    vic_executor = shared["vic_executor"]
-    phase = CalibrationPhase(state["current_phase_name"])
-    phase_str = phase.value
-    force_best = state.get("is_final_round", False)
-    prev_decision = state.get("leader_decision")
-    use_multi = (state.get("use_multi_candidate", False) and not force_best
-                 and prev_decision is not None)
-    n_candidates = state.get("mc_n_candidates", 5)
-    max_parallel = state.get("max_parallel_workers", 4)
-    round_dir = Path(state["round_dir"])
-    locked_keys = set(get_locked_keys(
-        phase, model_combination=state.get("model_combination", "swat")))
-    t0 = dt.datetime.now(dt.timezone.utc)
-
-    # ── Optional probe mode: deterministic single-parameter strategies ──
-    # Only on MC rounds of a phase whose raw pipeline entry lists
-    # probe_params; with the key absent, probe_specs stays empty and every
-    # branch below is byte-identical to the legacy behavior.
-    probe_specs: List[Dict[str, Any]] = []
-    if use_multi:
-        raw_pipeline = state["team_config"].get("phase_config", {}).get("pipeline", [])
-        phase_idx = state.get("current_phase_idx", 0)
-        if (0 <= phase_idx < len(raw_pipeline)
-                and raw_pipeline[phase_idx].get("name") == phase_str):
-            probe_entry = raw_pipeline[phase_idx]
-        else:
-            probe_entry = next(
-                (e for e in raw_pipeline if e.get("name") == phase_str), {})
-        probe_names = probe_entry.get("probe_params") or []
-        if probe_names:
-            probe_specs = _build_probe_specs(
-                probe_names, state["param_ranges"], state["centers"], sids,
-                probe_entry.get("initial_radius") or {},
-                state["team_config"].get("initial_radius") or {},
-                locked_keys,
-            )
-            if probe_specs:
-                print("    [probe] deterministic single-parameter probes: "
-                      + ", ".join(s["label"] for s in probe_specs))
-            else:
-                logger.warning(
-                    "probe_params %s yielded no probeable parameter; "
-                    "falling back to normal MC proposals.", probe_names)
-
-    # ── Step 1: per-worker proposals (parallel, mirrors the legacy path) ──
-    def _propose_one(sid):
-        worker: WorkerAgent = shared["workers"][sid]
-        center = state["centers"][sid]
-
-        wmem_data = state.get("worker_memories", {}).get(sid)
-        if wmem_data:
-            worker.memory = WorkerMemory.from_checkpoint(wmem_data)
-
-        full_explore = state.get("exploration_summary", "")
-        if full_explore:
-            basin_lines = [ln for ln in full_explore.split("\n") if sid in ln]
-            worker._exploration_summary = "\n".join(basin_lines) if basin_lines else ""
-        else:
-            worker._exploration_summary = ""
-
-        guidance = None
-        if prev_decision:
-            guidance = shared["leader"].get_worker_guidance(prev_decision, sid)
-        raw_hints = guidance.get("param_adjustments", []) if guidance else []
-        direction_history = state.get("direction_history", {})
-        prev_improved = False
-        if round_id > 1:
-            # Bundle bookkeeping: "improved" means last round's joint bundle
-            # was accepted as a whole (see _swat_update_best_bundle). With no
-            # bundle yet (resumed pre-bundle checkpoint), fall back to the
-            # legacy per-worker ledger flag.
-            best_bundle = state.get("swat_best_bundle")
-            if best_bundle is not None:
-                prev_improved = best_bundle.get("round_id") == round_id - 1
-            else:
-                ledger_path = Path(state["output_root"]) / f"{sid}_ledger.jsonl"
-                if ledger_path.exists():
-                    last_line = ""
-                    with open(ledger_path) as _lf:
-                        for last_line in _lf:
-                            pass
-                    if last_line.strip():
-                        try:
-                            prev_improved = json.loads(last_line).get("improved", False)
-                        except json.JSONDecodeError:
-                            pass
-        filtered_hints, _ = _apply_anti_flip(direction_history, sid, raw_hints, prev_improved)
-        if guidance:
-            guidance = dict(guidance)
-            guidance["param_adjustments"] = filtered_hints
-
-        leader_context = ""
-        tokens = {"prompt": 0, "completion": 0, "total": 0}
-        candidates: List[Tuple[Dict[str, float], str, str]] = []
-
-        best_record = worker.ledger.get_best_params()
-        # Trial-A provenance: with a joint bundle, the center IS the bundle's
-        # params (see _swat_update_best_bundle), so the prompt's "trial A"
-        # and best metrics must come from the bundle, not the per-station
-        # ledger best (which may be a locally-better round whose bundle was
-        # rejected). No bundle (resumed pre-bundle checkpoint): anchor stays
-        # None and the legacy ledger labels/metrics apply.
-        best_bundle = state.get("swat_best_bundle")
-        bundle_sid_metrics = ((best_bundle or {}).get("metrics_by_sid") or {}).get(sid)
-        if (best_bundle is not None
-                and ((best_bundle.get("params_by_sid") or {}).get(sid))):
-            worker._bundle_anchor = {
-                "round_id": best_bundle.get("round_id"),
-                "nse": (bundle_sid_metrics or {}).get("NSE"),
-            }
-        else:
-            worker._bundle_anchor = None
-        if worker._bundle_anchor is not None and bundle_sid_metrics:
-            best_metrics = dict(bundle_sid_metrics)
-        else:
-            best_metrics = best_record.get("metrics", {}) if best_record else {}
-
-        if force_best:
-            # Per-basin historical best across ALL rounds (mirrors the VIC
-            # _run_worker_single force_best path): each worker restores the
-            # params from the round where ITS OWN NSE was highest, then all
-            # workers run ONE joint simulation. Params may come from different
-            # rounds; the nested joint run then reports the true combined NSEs
-            # (which can differ slightly from each basin's recorded best).
-            if best_record and best_record.get("params"):
-                candidates = [(dict(best_record["params"]), "force_best",
-                               f"force_best: per-basin historical best "
-                               f"(round {best_record.get('round_id')}, "
-                               f"NSE={best_record.get('nse')})")]
-            else:
-                candidates = [(dict(center), "force_best",
-                               "force_best: no ledger history, used current center")]
-        elif probe_specs:
-            # Probe mode: no LLM calls — each strategy is the center with
-            # exactly one listed param shifted by its probe delta.
-            for spec in probe_specs:
-                p = spec["param"]
-                p_lo, p_hi = worker.ranges.get(p, (0.0, 1.0))
-                cand = dict(center)
-                cand[p] = (float(center.get(p, (p_lo + p_hi) / 2))
-                           + spec["sign"] * spec["delta"])
-                candidates.append((cand, spec["label"],
-                                   f"deterministic probe of {p} "
-                                   f"({'+' if spec['sign'] > 0 else '-'}"
-                                   f"{spec['delta']:g} from center, no LLM call)"))
-        elif use_multi:
-            if guidance:
-                priority = guidance.get("priority_focus", "")
-                adj_hints = guidance.get("param_adjustments", [])
-                hint_strs = [
-                    f"{a.get('param', '?')}: {a.get('direction', '?')} ({a.get('magnitude', '')})"
-                    for a in adj_hints[:4]
-                ]
-                leader_context = f"{priority}. Hints: {', '.join(hint_strs)}" if hint_strs else priority
-            for strategy in MC_STRATEGIES[:n_candidates]:
-                strategy_context = f"{leader_context}\n[Strategy: {strategy} — "
-                if strategy == "conservative":
-                    strategy_context += "make small, safe adjustments to 1-2 params only]"
-                elif strategy == "moderate":
-                    strategy_context += "make moderate adjustments to 2-3 key params]"
-                elif strategy == "bold":
-                    strategy_context += "make large, aggressive adjustments to address main issues]"
-                elif strategy == "exploratory":
-                    strategy_context += "try a different direction than previous rounds]"
-                else:
-                    strategy_context += "reverse a previous change that may have hurt performance]"
-                try:
-                    cand_list, reasoning, wtokens = worker.propose_params(
-                        round_id=round_id,
-                        current_center=center,
-                        metrics=best_metrics,
-                        phase=phase_str,
-                        leader_context=strategy_context,
-                    )
-                    for k in tokens:
-                        tokens[k] += wtokens.get(k, 0)
-                    if cand_list:
-                        candidates.append((cand_list[0], strategy, reasoning))
-                    else:
-                        logger.warning("Worker %s MC-%s returned empty, skipping.", sid, strategy)
-                except Exception as e:
-                    logger.warning("Worker %s MC-%s failed (%s), skipping.", sid, strategy, e)
-            if not candidates:
-                logger.warning("Worker %s all MC proposals failed, using center as fallback.", sid)
-                candidates = [(dict(center), "fallback", "all MC LLM calls failed; using current center")]
-        elif (guidance and guidance.get("param_adjustments")) or round_id > 1:
-            if guidance and guidance.get("param_adjustments"):
-                priority = guidance.get("priority_focus", "")
-                adj_hints = guidance.get("param_adjustments", [])
-                hint_strs = [
-                    f"{a.get('param', '?')}: {a.get('direction', '?')} ({a.get('magnitude', '')})"
-                    for a in adj_hints[:4]
-                ]
-                leader_context = f"{priority}. Hints: {', '.join(hint_strs)}" if hint_strs else priority
-            else:
-                priority = guidance.get("priority_focus", "") if guidance else ""
-                no_hint_note = ("No specific leader guidance this round; propose your "
-                                "own adjustment based on your diagnosis history.")
-                leader_context = f"{priority}. {no_hint_note}" if priority else no_hint_note
-            cand_list, reasoning, tokens = worker.propose_params(
-                round_id=round_id,
-                current_center=center,
-                metrics=best_metrics,
-                phase=phase_str,
-                leader_context=leader_context,
-            )
-            if cand_list:
-                candidates = [(cand_list[0], "single", reasoning)]
-            else:
-                candidates = [(dict(center), "single", reasoning or "empty proposal; using center")]
-        else:
-            candidates = [(dict(center), "baseline",
-                           "R1 baseline: default params (no LLM call this round)")]
-
-        norm_cands = []
-        for cand_params, label, reasoning in candidates:
-            cand = dict(cand_params)
-            for k in locked_keys:
-                cand[k] = center.get(k, cand.get(k, 0))
-            cand.update(normalize_params(cand, worker.ranges))
-            norm_cands.append((cand, label, reasoning))
-        return {"candidates": norm_cands, "tokens": tokens,
-                "leader_context": leader_context}
-
-    proposals: Dict[str, Dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
-        futures = {pool.submit(_propose_one, sid): sid for sid in sids}
-        for future in as_completed(futures):
-            sid = futures[future]
-            try:
-                proposals[sid] = future.result()
-            except Exception as e:
-                logger.error("Worker %s proposal failed: %s\n%s", sid, e, traceback.format_exc())
-                # The joint run still needs params for this worker's HRUs;
-                # its current center is the physically consistent fallback.
-                proposals[sid] = {
-                    "candidates": [(dict(state["centers"][sid]), "error_fallback",
-                                    f"proposal failed ({e}); reused current center")],
-                    "tokens": {"prompt": 0, "completion": 0, "total": 0},
-                    "leader_context": "",
-                }
-
-    # ── Step 2: joint execution — ONE batched run per strategy index ──
-    # apply_order is OUTER (downstream) first, INNER (upstream) last, so
-    # nested gauges' HRU sets stay exclusive (see compute_exclusive_hru_sets).
-    #
-    # NESTED LOCK: when topo levels are preserved (nested_param_lock), `sids`
-    # is a single topo level. The other workers must still appear in the
-    # batched run so calibration.cal stays complete and the UPSTREAM (already
-    # calibrated) sub-basins are locked at their current centers while only
-    # this level's workers vary. frozen_sids is empty when levels are
-    # collapsed, so the single-batch behaviour is unchanged.
-    all_sids = [w["subbasin_id"] for w in state["worker_cfgs"]]
-    frozen_sids = [s for s in all_sids if s not in sids]
-    frozen_params = {s: dict(state["centers"][s]) for s in frozen_sids}
-    order_sids = set(sids) | set(frozen_sids)
-    topo = _compute_topo_levels(state["upstream_map"])
-    apply_order = [s for level in reversed(topo) for s in sorted(level) if s in order_sids]
-    for s in list(sids) + frozen_sids:
-        if s in order_sids and s not in apply_order:
-            apply_order.append(s)
-    outlet_id = (state["team_config"].get("outlet_subbasin_id")
-                 or next((w["subbasin_id"] for w in state["worker_cfgs"]
-                          if w.get("is_outlet")), ""))
-
-    n_strategies = max(len(p["candidates"]) for p in proposals.values())
-    per_strategy: List[Dict[str, Tuple[bool, Dict[str, float]]]] = []
-    for k in range(n_strategies):
-        per_worker_params = {}
-        labels_by_sid = {}
-        for sid in sids:
-            cands = proposals[sid]["candidates"]
-            params, label, _ = cands[min(k, len(cands) - 1)]
-            per_worker_params[sid] = params
-            labels_by_sid[sid] = label
-        # locked upstream/other levels: frozen at their calibrated centers
-        for s in frozen_sids:
-            per_worker_params[s] = frozen_params[s]
-        tag = f"round_{round_id}_joint_k{k+1}"
-        msg = (f"SWAT batched run: {len(sids)} workers, strategy {k+1}/{n_strategies} "
-               f"(round {round_id}, tag={tag})")
-        print(f"    {msg}")
-        logger.info(msg)
-        ok, metrics_by_sid = vic_executor.run_batched(
-            run_id=round_id * 100 + k + 1,
-            per_worker_params=per_worker_params,
-            apply_order=apply_order,
-            phase_tag=tag,
-            outlet_subbasin_id=outlet_id,
-        )
-        if ok:
-            for sid in sids:
-                vic_executor.copy_routing_artifacts(
-                    sid,
-                    round_dir / "routing_result" / sid,
-                    candidate_tag=(f"c{k+1}_{labels_by_sid[sid]}" if n_strategies > 1 else ""),
-                )
-        per_strategy.append({sid: (ok, metrics_by_sid.get(sid, {})) for sid in sids})
-
-    # ── Step 3: global strategy selection + per-site distribution ──
-    # Each strategy k is ONE joint simulation; mixing k's across workers
-    # would build a parameter field that was never simulated. Pick a single
-    # basin-wide k*: k is eligible only if the joint run succeeded for every
-    # worker with a finite NSE, and an eligible k scores the mean NSE across
-    # all workers (matches the leader's J ≈ 0.9·mean NSE) — or the leader's
-    # full J when team_config.mc_selection_metric="j_total".
-    duration = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
-
-    sel_metric = str(state["team_config"].get("mc_selection_metric", "mean_nse"))
-    if sel_metric not in ("mean_nse", "j_total"):
-        logger.warning(
-            "mc_selection_metric=%r is not one of ('mean_nse', 'j_total'); "
-            "using 'mean_nse'.", sel_metric)
-        sel_metric = "mean_nse"
-
-    def _k_label(k: int) -> str:
-        # Workers may clamp k to their own candidate list; join distinct labels
-        # so the global summary never misnames k for a partially-failed worker.
-        labels: List[str] = []
-        for sid in sids:
-            cands = proposals[sid]["candidates"]
-            label = cands[min(k, len(cands) - 1)][1]
-            if label not in labels:
-                labels.append(label)
-        return "/".join(labels)
-
-    strategy_stats, best_stat = _swat_pick_joint_strategy(
-        per_strategy, sids, sel_metric, shared["leader"].compute_global_score)
-    if not best_stat["eligible"] and n_strategies > 1:
-        logger.warning(
-            "SWAT joint-MC: no strategy is valid on all %d sites; falling "
-            "back to k=%d (%s) with %d/%d valid sites (partial mean NSE=%.4f).",
-            len(sids), best_stat["idx"] + 1, _k_label(best_stat["idx"]),
-            best_stat["n_valid"], len(sids), best_stat["mean_nse"])
-    best_k = best_stat["idx"]
-
-    batch_results = []
-    mc_lines = []
-    proposal_mode = "probe" if probe_specs else "LLM"
-    if n_strategies > 1 or probe_specs:
-        mean_parts = []
-        for s in strategy_stats:
-            part = f"k{s['idx'] + 1}({_k_label(s['idx'])})→{s['score']:.3f}"
-            if not s["eligible"]:
-                part += f" [{s['n_valid']}/{len(sids)} ok]"
-            mean_parts.append(part)
-        # The metric label doubles as the used-metric log; the default line
-        # stays byte-identical for resumed runs (mc_selection_metric absent).
-        metric_note = ("basin mean NSE per k: " if sel_metric == "mean_nse"
-                       else "basin J_total per k (mc_selection_metric=j_total): ")
-        mc_lines.append(f"joint-global: k*={best_k + 1} ({_k_label(best_k)}), "
-                        + metric_note + ", ".join(mean_parts))
-    _ensure_dir(round_dir / "results")
-    for sid in sids:
-        worker: WorkerAgent = shared["workers"][sid]
-        prop = proposals[sid]
-        cands = prop["candidates"]
-        eval_results = []
-        for k in range(n_strategies):
-            params, label, reasoning = cands[min(k, len(cands) - 1)]
-            ok, metrics = per_strategy[k][sid]
-            nse = metrics.get("NSE", float("-inf")) if ok else float("-inf")
-            score = _score_row(metrics) if ok else float("-inf")
-            eval_results.append({
-                "idx": k, "params": params, "metrics": metrics,
-                "ok": ok, "score": score, "nse": nse, "label": label,
-                "reasoning": reasoning,
-            })
-        # Every worker adopts the SAME joint run k*; params stay per-worker.
-        best = eval_results[best_k]
-
-        result = {
-            "subbasin_id": sid,
-            "station_code": worker.station_code,
-            "agent_id": worker.agent_id,
-            "best_params": best["params"],
-            "params": best["params"],
-            "metrics": best["metrics"],
-            "score_local": round(best["score"], 6),
-            "llm_tokens": prop["tokens"],
-            "duration_sec": round(duration, 3),
-        }
-        result_file = {
-            "round_id": round_id, "subbasin_id": sid,
-            "result": {"params": best["params"], "metrics": best["metrics"],
-                       "ok": best["ok"], "score_local": round(best["score"], 6)},
-            "leader_context_received": prop["leader_context"],
-            "llm_tokens": prop["tokens"],
-            "duration_sec": round(duration, 3),
-            "joint_execution": True,
-        }
-        if n_strategies > 1 or probe_specs:
-            mc_detail = [
-                {
-                    "idx": r["idx"] + 1,
-                    "label": r["label"],
-                    "nse": r["nse"],
-                    "score": r["score"],
-                    "ok": r.get("ok", True),
-                    "params": r["params"],
-                    "metrics": r.get("metrics", {}),
-                    "reasoning": r.get("reasoning", ""),
-                }
-                for r in eval_results
-            ]
-            result["analysis"] = (f"MC({n_strategies},{proposal_mode},joint-global): "
-                                  f"k*={best_k + 1} ({best['label']}), "
-                                  f"basin_mean_NSE={best_stat['mean_nse']:.4f}")
-            if sel_metric == "j_total":
-                result["analysis"] += (
-                    f" (selected by J_total={best_stat['score']:.4f})")
-            result["mc_detail"] = mc_detail
-            result["global_strategy_index"] = best_k + 1
-            result["leader_context_received"] = prop["leader_context"]
-            result_file["winning_strategy"] = best["label"]
-            result_file["winning_reasoning"] = best.get("reasoning", "")
-            result_file["global_strategy_index"] = best_k + 1
-            result_file["mc_detail"] = mc_detail
-            step_parts = [f"{r['label']}→{r['nse']:.3f}" for r in eval_results]
-            mc_lines.append(f"{sid}: adopted={best['label']} (k*={best_k + 1}), "
-                            + ", ".join(step_parts))
-        else:
-            result["analysis"] = "1-candidate joint run."
-            result_file["reasoning"] = best.get("reasoning", "")
-        _write_json(round_dir / "results" / f"worker_{sid}.json", result_file)
-        batch_results.append(result)
-
-        nse = best["metrics"].get("NSE", float("nan"))
-        print(f"    Worker {sid}: NSE={nse:.4f}, score={best['score']:.4f}"
-              f"{'  [MC-joint]' if n_strategies > 1 else '  [joint]'}")
-
-    # ── Probe reporting: per-probe dNSE vs each site's center baseline ──
-    # (centers are pinned to the accepted joint bundle when one exists, so
-    # the baseline is that bundle's per-site NSE; with no bundle (resumed
-    # pre-bundle checkpoint), fall back to the per-worker ledger best, whose
-    # metric IS the center's on that legacy path; without either, unknown).
-    if probe_specs:
-        swat_cfg0 = next(
-            iter(getattr(vic_executor, "_vic_configs", {}).values()), None)
-        change_types = dict(getattr(swat_cfg0, "change_types", {}) or {}) \
-            if swat_cfg0 is not None else {}
-        best_bundle = state.get("swat_best_bundle")
-        bundle_metrics = (best_bundle or {}).get("metrics_by_sid") or {}
-        baseline_nse: Dict[str, Optional[float]] = {}
-        baseline_source: Dict[str, str] = {}
-        for sid in sids:
-            b = (bundle_metrics.get(sid) or {}).get("NSE")
-            if b is not None:
-                baseline_source[sid] = (
-                    f"joint best bundle (round {best_bundle.get('round_id')})")
-            else:
-                rec = shared["workers"][sid].ledger.get_best_params()
-                b = rec.get("nse") if rec else None
-                baseline_source[sid] = "per-station ledger best (no bundle)"
-            baseline_nse[sid] = (
-                float(b) if b is not None and math.isfinite(float(b)) else None)
-        base_parts = []
-        for sid in sids:
-            site = shared["workers"][sid].station_code or sid
-            b = baseline_nse[sid]
-            base_parts.append(
-                f"{site}={b:.3f}" if b is not None else f"{site}=?")
-        src_label = "; ".join(sorted(set(baseline_source.values())))
-        mc_lines.append(f"probe baseline [{src_label}]: "
-                        + ", ".join(base_parts))
-        probe_responses = []
-        for k, spec in enumerate(probe_specs):
-            sign_char = "+" if spec["sign"] > 0 else "-"
-            ctype = change_types.get(spec["param"], "")
-            head = f"probe {spec['param']} {sign_char}{spec['delta']:g}"
-            if ctype:
-                head += f" ({ctype})"
-            parts = []
-            deltas = []
-            responses = {}
-            for sid in sids:
-                ok, metrics = per_strategy[k][sid]
-                p_nse = metrics.get("NSE", float("nan")) if ok else float("nan")
-                site = shared["workers"][sid].station_code or sid
-                base = baseline_nse[sid]
-                if not math.isfinite(p_nse):
-                    parts.append(f"{site} dNSE=? (run failed)")
-                    responses[sid] = {"nse": None, "dNSE": None, "ok": ok,
-                                      "note": "run failed"}
-                elif base is None:
-                    parts.append(f"{site} NSE={p_nse:.3f} (baseline unknown)")
-                    responses[sid] = {"nse": p_nse, "dNSE": None, "ok": ok,
-                                      "note": "baseline unknown"}
-                else:
-                    d = p_nse - base
-                    deltas.append(d)
-                    parts.append(f"{site} dNSE={d:+.2f}")
-                    responses[sid] = {"nse": p_nse, "dNSE": d, "ok": ok}
-            if len(deltas) < len(sids) or not deltas:
-                verdict = "UNKNOWN"
-            elif all(d < 0 for d in deltas):
-                verdict = "NEGATIVE"
-            elif all(d > 0 for d in deltas):
-                verdict = "POSITIVE"
-            else:
-                verdict = "MIXED"
-            tail = f"-> direction {verdict}"
-            if verdict in ("NEGATIVE", "POSITIVE") and len(deltas) > 1:
-                tail += " for both" if len(deltas) == 2 else " for all"
-            line = f"{head}: {', '.join(parts)} {tail}"
-            mc_lines.append(line)
-            probe_responses.append({
-                "strategy_index": k + 1,
-                "param": spec["param"],
-                "delta": spec["delta"],
-                "direction": sign_char,
-                "label": spec["label"],
-                "change_type": ctype,
-                "responses": responses,
-                "verdict": verdict,
-                "summary": line,
-            })
-        _write_json(round_dir / "results" / "probe_responses.json", _to_native({
-            "round_id": round_id,
-            "phase": phase_str,
-            "baseline_nse": baseline_nse,
-            "baseline_source": baseline_source,
-            "probe_responses": probe_responses,
-        }))
-
-    mc_summaries = dict(state.get("mc_round_summaries", {}))
-    if mc_lines:
-        prev = mc_summaries.get(round_id, "")
-        mc_summaries[round_id] = (prev + "\n" + "\n".join(mc_lines)).strip()
-
-    return _to_native({
-        "batch_worker_results": batch_results,
-        "mc_round_summaries": mc_summaries,
-    })
-
-
 # ---------------------------------------------------------------------------
 # 6. collect_batch_results
 # ---------------------------------------------------------------------------
 
 def collect_batch_results(state: CalibrationState) -> Dict[str, Any]:
-    """Collect batch results and accumulate into round results."""
-    batch_results = list(state.get("batch_worker_results", []))
-    round_results = list(state.get("round_worker_results", []))
-    round_results.extend(batch_results)
-
-    # Inter-batch center update
-    centers = dict(state["centers"])
-    locked_keys = set(get_locked_keys(
-        CalibrationPhase(state["current_phase_name"]),
-        model_combination=state.get("model_combination", "vic_routing"),
-    ))
-    param_ranges = state["param_ranges"]
-
-    # Update latest_best and centers
-    latest_best = dict(state.get("leader_latest_best_by_subbasin", {}))
-    shared = _get_shared(state)
-
-    # SWAT rounds run the whole watershed as ONE joint simulation, so centers
-    # move on watershed-level bundle acceptance instead of per-worker NSE
-    # improvement (mixed-round centers would be a parameter field that was
-    # never simulated). Requires the batch to cover every worker; a resumed
-    # pre-collapse checkpoint with partial batches degrades to the legacy
-    # per-worker updates with a warning.
-    swat_joint = False
-    if _is_joint_model(state.get("model_combination", "vic_routing")) and batch_results:
-        all_sids = {w["subbasin_id"] for w in state["worker_cfgs"]}
-        batch_sids = {r["subbasin_id"] for r in batch_results}
-        swat_joint = batch_sids == all_sids
-        if not swat_joint:
-            logger.warning(
-                "SWAT joint bundle: batch covers %d/%d workers; falling back "
-                "to legacy per-worker center updates for this batch.",
-                len(batch_sids), len(all_sids))
-
-    for result in batch_results:
-        bsid = result["subbasin_id"]
-        bnse = result.get("metrics", {}).get("NSE", float("-inf"))
-        worker = shared["workers"].get(bsid)
-
-        # Restore worker memory for ledger
-        wmem_data = state.get("worker_memories", {}).get(bsid)
-        if wmem_data and worker:
-            worker.memory = WorkerMemory.from_checkpoint(wmem_data)
-
-        if not swat_joint:
-            worker_best = worker.ledger.get_best_nse() if worker else float("-inf")
-            if bnse >= worker_best:
-                new_c = normalize_params(result.get("best_params", centers[bsid]), param_ranges)
-                for k in locked_keys:
-                    new_c[k] = centers[bsid].get(k, new_c.get(k, 0))
-                centers[bsid] = new_c
-
-        # Update latest_best
-        prev_best = latest_best.get(bsid, {})
-        prev_nse = prev_best.get("metrics", {}).get("NSE", float("-inf"))
-        if bnse >= prev_nse or not prev_best:
-            latest_best[bsid] = {
-                "round_id": state["round_id"],
-                "params": result.get("best_params", result.get("params", {})),
-                "metrics": result.get("metrics", {}),
-            }
-
-    update = {
-        "round_worker_results": round_results,
-        "centers": centers,
-        "leader_latest_best_by_subbasin": latest_best,
-        "batch_worker_results": [],  # clear for next batch
-    }
-    if swat_joint:
-        bundle, accepted = _swat_update_best_bundle(
-            state, batch_results, centers,
-            shared["leader"].compute_global_score)
-        update["swat_best_bundle"] = bundle
-        if bundle is not None:
-            print(f"    [bundle] round {state['round_id']} joint bundle "
-                  f"{'ACCEPTED' if accepted else 'rejected'}; best=round "
-                  f"{bundle.get('round_id')} k={bundle.get('strategy_index')} "
-                  f"(mean_NSE={bundle.get('mean_nse', float('nan')):.4f}, "
-                  f"J_total={bundle.get('j_total', float('nan')):.4f})")
-    return _to_native(update)
+    """Keep proposals separate from the evaluated accepted joint state."""
+    centers=copy.deepcopy(state["centers"])
+    records=copy.deepcopy(state.get("accepted_center_records",{}))
+    flags=dict(state.get("last_center_acceptance",{}))
+    rows=list(state.get("round_worker_results",[]))
+    latest=copy.deepcopy(state.get("leader_latest_best_by_subbasin",{}))
+    escape_states=copy.deepcopy(state.get("escape_states",{}))
+    for proposal in state.get("batch_worker_results",[]):
+        sid=proposal["subbasin_id"]
+        accepted,record,reason=select_accepted(
+            proposal,centers[sid],records.get(sid),state.get("is_final_round",False),
+            rule=acceptance_rule(state.get("team_config")))
+        if sid in escape_states:
+            from .rule_worker_strategy import update_escape_state
+            escape_receipt=update_escape_state(escape_states[sid], candidate=proposal,
+                reference=proposal.get("center_reference"), current_center=centers[sid],
+                accepted=accepted, round_id=state["round_id"], phase=state["current_phase_name"],
+                terminal=state.get("is_final_round",False))
+            escape_trace=Path(state["round_dir"])/"process_trace"/f"{sid}_escape.json"
+            _ensure_dir(escape_trace.parent)
+            _write_json(escape_trace, escape_receipt)
+        from .attribution_evidence import before_proposal, completed_round, write_evidence
+        before = proposal.get("attribution_before_proposal")
+        if before is None:
+            before = before_proposal(round_id=state["round_id"], sid=sid,
+                phase=state.get("current_phase_name"), previous=records.get(sid),
+                reference=proposal.get("center_reference"), terminal=state.get("is_final_round", False))
+        attribution = completed_round(before, candidate=proposal, accepted_record=record,
+                                      accepted=accepted, reason=reason)
+        write_evidence(state["round_dir"], sid, "completed", attribution)
+        records[sid]=record
+        flags[sid]=accepted
+        if not state.get("is_final_round"):
+            centers[sid]=dict(record["params"])
+        feedback=proposal.get("experiment_feedback")
+        finalize_feedback(feedback,accepted=accepted,center=record["params"],reason=reason,
+                          static_input_protocol=state.get("team_config", {}).get("static_input_protocol"))
+        if feedback:
+            feedback["center_reference"]=copy.deepcopy(proposal.get("center_reference"))
+            feedback["historical_best_is_acceptance_threshold"]=False
+            write_contract(state["round_dir"],f"{sid}_selected",feedback)
+        if state.get("is_final_round"):
+            accepted_analysis = "Terminal confirmation of one frozen joint parameter vector; not a new search proposal."
+        elif accepted:
+            accepted_analysis = proposal.get("analysis", "") + " Candidate accepted against the same-background center."
+        elif proposal.get("ok") is not True:
+            accepted_analysis = "Retained the measured same-background center after an invalid candidate; no proposal was accepted."
+        else:
+            accepted_analysis = "Retained the measured same-background center; the new candidate was rejected by the NSE comparison."
+        result=dict(proposal)
+        result["attribution_evidence"] = attribution
+        result["analysis"] = accepted_analysis
+        result.update(params=record["params"],best_params=record["params"],metrics=record["metrics"],ok=True,
+                      score_local=candidate_score(True,record["metrics"]),accepted_as_center=accepted,
+                      execution_identity=record["execution_identity"],routing_result_relative=record["routing_result_relative"],
+                      upstream_context=record["upstream_context"],upstream_context_id=record["upstream_context_id"],
+                      proposal_result=copy.deepcopy(proposal),accepted_record_source=record["source"])
+        rows.append(result)
+        latest[sid]={"round_id":state["round_id"],"params":record["params"],"metrics":record["metrics"],
+                     "scope":"current_accepted_center_same_background"}
+        path=Path(state["round_dir"])/"results"/f"worker_{sid}.json"
+        saved=json.loads(path.read_text()) if path.exists() else {"round_id":state["round_id"],"subbasin_id":sid}
+        saved["proposal_result"]=saved.get("result",{})
+        saved["proposal_result"]["analysis"]=proposal.get("analysis", "")
+        saved["analysis"]=accepted_analysis
+        saved["attribution_evidence_relative"] = f"round_{state['round_id']:03d}/attribution/{sid}_completed.json"
+        saved["proposal_winning_candidate_id"]=saved.get("winning_candidate_id",1)
+        saved["result"]={"params":record["params"],"metrics":record["metrics"],"ok":True,"score_local":result["score_local"]}
+        saved.update(result_scope="accepted_joint_state",execution_identity=record["execution_identity"],
+                     routing_result_relative=record["routing_result_relative"],
+                     winning_candidate_id=record["execution_identity"]["candidate_id"],
+                     upstream_context=record["upstream_context"],upstream_context_id=record["upstream_context_id"],
+                     accepted_as_center=accepted,acceptance_reason=reason)
+        _write_json(path,saved)
+        _ensure_dir(Path(state["round_dir"])/"center_references")
+        _write_json(Path(state["round_dir"])/"center_references"/f"{sid}_acceptance.json",{
+            "round_id":state["round_id"],"accepted":accepted,"reason":reason,"candidate":proposal,
+            "accepted_state":record})
+    return _to_native({"round_worker_results":rows,"centers":centers,"accepted_center_records":records,
+                       "last_center_acceptance":flags,"leader_latest_best_by_subbasin":latest,"escape_states":escape_states,"batch_worker_results":[]})
 
 
 # ---------------------------------------------------------------------------
@@ -2532,7 +1559,7 @@ def check_more_batches(state: CalibrationState) -> str:
     current_idx = state["current_level_idx"]
     if current_idx < len(state["topo_levels"]):
         return "prepare_batch"
-    return "post_round_diagnostics"
+    return "post_round_reports"
 
 
 def advance_batch(state: CalibrationState) -> Dict[str, Any]:
@@ -2541,21 +1568,18 @@ def advance_batch(state: CalibrationState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 8. post_round_diagnostics
+# 8. post_round_reports
 # ---------------------------------------------------------------------------
 
-def post_round_diagnostics(state: CalibrationState) -> Dict[str, Any]:
-    """Run worker diagnostics and cross-basin coordination."""
+def post_round_reports(state: CalibrationState) -> Dict[str, Any]:
+    """Collect each station's measured round report for the Leader review."""
     shared = _get_shared(state)
     workers = shared["workers"]
-    coordinator: LeaderCoordinator = shared["coordinator"]
-    worker_results = state["round_worker_results"]
-    result_by_sid = {r["subbasin_id"]: r for r in worker_results}
+    station_reports = []
+    trial_records = {}                                # station -> its trial records, oldest first
+    result_by_sid = {r["subbasin_id"]: r for r in state["round_worker_results"]}
     upstream_map = state["upstream_map"]
-    round_id = state["round_id"]
-
-    diagnostic_reports = []
-    for result in worker_results:
+    for result in state["round_worker_results"]:
         sid = result["subbasin_id"]
         worker = workers.get(sid)
         if not worker:
@@ -2566,261 +1590,53 @@ def post_round_diagnostics(state: CalibrationState) -> Dict[str, Any]:
         if wmem_data:
             worker.memory = WorkerMemory.from_checkpoint(wmem_data)
 
-        prev_metrics = None
-        last_entry = worker.ledger.get_last_entry() if hasattr(worker.ledger, 'get_last_entry') else None
-        if last_entry:
-            prev_metrics = last_entry.get("metrics")
+        # Network position for the auxiliary rule table (scripts/auxiliary).
+        upstream_quality = "unknown"
+        upstreams = [result_by_sid.get(u, {}) for u in upstream_map.get(sid, [])]
+        if upstreams and all(r.get("ok") is True and is_finite(r.get("metrics", {}).get("NSE")) for r in upstreams):
+            upstream_quality = "poor" if any(r["metrics"]["NSE"] < 0.5 for r in upstreams) else "good"
 
-        is_headwater = len(upstream_map.get(sid, [])) == 0
-        upstream_quality = "good"
-        for up_sid in upstream_map.get(sid, []):
-            up_result = result_by_sid.get(up_sid, {})
-            up_nse = up_result.get("metrics", {}).get("NSE", 0)
-            if isinstance(up_nse, (int, float)) and up_nse < 0.5:
-                upstream_quality = "poor"
-                break
-
-        report = worker.report_diagnostics(
+        last_entry = worker.ledger.get_last_entry()
+        report = worker.report_round(
             metrics=result.get("metrics", {}),
-            prev_metrics=prev_metrics,
-            context={"is_headwater": is_headwater, "upstream_quality": upstream_quality,
-                     "model_combination": worker.model_combination,
-                     "current_params": result.get("params") or result.get("best_params") or {}},
+            prev_metrics=last_entry.get("metrics") if last_entry else None,
+            context={"is_headwater": len(upstream_map.get(sid, [])) == 0,
+                     "upstream_quality": upstream_quality,
+                     "simulation_ok": result.get("ok") is True,
+                     "round_id": state["round_id"],
+                     "evaluated_params": result.get("best_params", result.get("params")),
+                     "observed_phase": state["current_phase_name"],
+                     "accepted_evaluation_record": result},
         )
-        diagnostic_reports.append(report)
-
-    # Cross-basin insights
-    coordinator_summaries = []
-    for report in diagnostic_reports:
-        diag = report.get("diagnosis", {})
-        ledger = report.get("ledger_summary", {})
-        coordinator_summaries.append({
-            "subbasin_id": report.get("subbasin_id"),
-            "current_nse": report.get("current_metrics", {}).get("NSE"),
-            "primary_issue": diag.get("primary_issue", "none"),
-            "improvement_trend": diag.get("improvement_trend", "?"),
-            "stagnation_risk": ledger.get("stagnation_count", 0) >= 3,
-            "stagnation_count": ledger.get("stagnation_count", 0),
-            "top_recommendations": [
-                f"{r['param']} {r['direction']}" for r in diag.get("recommendations", [])[:3]
-            ],
-            "suggested_direction": diag.get("reasoning", ""),
-            "routing_responsibility": diag.get("routing_responsibility", 0),
-        })
-
-    coordination_result = coordinator.compute_cross_basin_insights(coordinator_summaries)
-
-    # NSE history by basin
-    nse_history_by_basin = coordinator.build_nse_history_by_basin(
-        state.get("leader_memory_rounds", [])
-    )
-
-    diagnostics_prompt_block = coordinator.format_diagnostics_for_leader(
-        diagnostic_reports=diagnostic_reports,
-        coordination=coordination_result,
-        j_history=state.get("leader_j_history", []),
-        nse_history_by_basin=nse_history_by_basin,
-    )
-
-    # Inject exploration summary for round 1
-    diag_block = diagnostics_prompt_block or ""
-    if round_id <= 1 and state.get("exploration_summary", ""):
-        diag_block = state["exploration_summary"] + "\n\n" + diag_block
-
-    # Inject MC summary
-    mc_summary = state.get("mc_round_summaries", {}).get(round_id, "")
-    if mc_summary:
-        diag_block += "\n\n### Multi-Candidate Step-Size Response\n" + mc_summary
-
-    # Persist per-worker diagnostics so they survive the run.
-    # These reports are otherwise consumed only by the next leader prompt
-    # and discarded.
-    round_dir = Path(state["round_dir"])
-    _ensure_dir(round_dir / "results")
-    from .worker_diagnostics import diagnose_round
-    for report in diagnostic_reports:
-        sid = report.get("subbasin_id", "unknown")
-        _write_json(
-            round_dir / "results" / f"worker_{sid}_diagnostic.json",
-            report,
-        )
-        _write_worker_diagnostic_md(round_dir, round_id, report)
-
-        # For multi-candidate rounds, additionally diagnose every candidate
-        # (not just the winner) and write per-candidate files matching the
-        # routing_result/<basin>/c{i}_<label>/ naming convention. No new LLM
-        # calls — diagnose_round() is pure code, same path the winner used.
-        wr = result_by_sid.get(sid, {})
-        mc_detail = wr.get("mc_detail", []) or []
-        if len(mc_detail) > 1:
-            worker = workers.get(sid)
-            if worker is None:
-                continue
-            prev_metrics = None
-            last_entry = worker.ledger.get_last_entry() if hasattr(worker.ledger, "get_last_entry") else None
-            if last_entry:
-                prev_metrics = last_entry.get("metrics")
-            is_headwater = len(upstream_map.get(sid, [])) == 0
-            up_q = "good"
-            for up_sid in upstream_map.get(sid, []):
-                up_nse = result_by_sid.get(up_sid, {}).get("metrics", {}).get("NSE", 0)
-                if isinstance(up_nse, (int, float)) and up_nse < 0.5:
-                    up_q = "poor"
-                    break
-            ledger_summary = worker.ledger.summary()
-            # Winner idx: SWAT joint path keeps mc_detail k-ordered and records
-            # the adopted k as global_strategy_index; the legacy MC path sorts
-            # mc_detail winner-first, so its first entry is the winner.
-            winner_idx = wr.get("global_strategy_index", mc_detail[0]["idx"])
-            for cand in mc_detail:
-                cand_metrics = cand.get("metrics") or {}
-                if not cand_metrics:
-                    continue
-                cand_diag = diagnose_round(
-                    cand_metrics, prev_metrics,
-                    {"is_headwater": is_headwater, "upstream_quality": up_q,
-                     "model_combination": worker.model_combination,
-                     "current_params": cand.get("params") or {}},
-                )
-                idx = cand.get("idx", 0)
-                label = cand.get("label", "cand")
-                slug = f"c{idx}_{label}"
-                cand_report = {
-                    "subbasin_id": sid,
-                    "station_code": worker.station_code,
-                    "candidate_idx": idx,
-                    "candidate_label": label,
-                    "candidate_reasoning": cand.get("reasoning", ""),
-                    "is_winner": idx == winner_idx,
-                    "diagnosis": {
-                        "primary_issue": cand_diag.primary_issue,
-                        "severity": cand_diag.severity,
-                        "severity_score": cand_diag.severity_score,
-                        "vic_responsibility": cand_diag.vic_responsibility,
-                        "routing_responsibility": cand_diag.routing_responsibility,
-                        "upstream_responsibility": cand_diag.upstream_responsibility,
-                        "reasoning": cand_diag.reasoning,
-                        "improvement_trend": cand_diag.improvement_trend,
-                        "recommendations": cand_diag.recommendations,
-                    },
-                    "current_metrics": cand_metrics,
-                    "ledger_summary": ledger_summary,
-                }
-                _write_json(
-                    round_dir / "results" / f"worker_{sid}_{slug}_diagnostic.json",
-                    cand_report,
-                )
-                _write_worker_diagnostic_md(round_dir, round_id, cand_report, slug=slug)
-
-    return {
-        "diagnostic_reports": diagnostic_reports,
-        "diagnostics_prompt_block": diag_block,
-        "coordination_result": coordination_result.to_dict() if hasattr(coordination_result, 'to_dict') else {},
-    }
-
-
-def _write_worker_diagnostic_md(
-    round_dir: Path,
-    round_id: int,
-    report: Dict[str, Any],
-    slug: Optional[str] = None,
-) -> None:
-    """Render the per-round per-worker diagnostic as a human-readable Markdown.
-
-    Mirrors the leader_decision.md style. All content comes from data the
-    worker already produced this round — no extra LLM calls.
-
-    When `slug` is provided (e.g. "c2_moderate"), this is a per-candidate
-    file from a multi-candidate round; the filename and heading include the
-    candidate tag so the file fits alongside the winner's diagnostic.
-    """
-    sid = report.get("subbasin_id", "unknown")
-    diag = report.get("diagnosis", {}) or {}
-    metrics = report.get("current_metrics", {}) or {}
-    ledger = report.get("ledger_summary", {}) or {}
-    cand_label = report.get("candidate_label")
-    cand_reasoning = report.get("candidate_reasoning", "")
-    is_winner = report.get("is_winner", False)
-
-    import math
-
-    def _f(v, fmt=".4f"):
-        if v is None:
-            return "N/A"
+        report["simulation_ok"] = result.get("ok") is True
+        report["evaluated_params"] = result.get("best_params", result.get("params"))
+        report["accepted_center_after_round"] = state.get("centers", {}).get(sid)
+        report["experiment_feedback"] = result.get("experiment_feedback")
+        # Coverage record of the auxiliary information: counts of the trial records up to this round.
+        trial_records[sid] = ([row.get("experiment_feedback") for row in worker.memory.history]
+                              + [result.get("experiment_feedback")])
         try:
-            f = float(v)
-            if math.isnan(f) or math.isinf(f):
-                return "N/A"
-            return format(f, fmt)
-        except (TypeError, ValueError):
-            return str(v)
+            from .auxiliary import coverage
+            report["auxiliary"]["coverage"] = coverage.station_record(trial_records[sid])
+        except Exception as error:
+            # The archive copy must never stop a run that does not show it.
+            if auxiliary.on("coverage_directions"):
+                raise
+            report["auxiliary"]["coverage"] = {"error": f"{type(error).__name__}: {error}"}
+        station_reports.append(report)
 
-    if cand_label:
-        heading = f"# Round {round_id} Worker {sid} Diagnostic [{slug or cand_label}{' — winner' if is_winner else ''}]\n"
-    else:
-        heading = f"# Round {round_id} Worker {sid} Diagnostic\n"
+    # Cross-station rules of the auxiliary record; archived in every run.
+    try:
+        coordination = aux_policy.coordinate(
+            upstream_map, state["team_config"]["outlet_subbasin_id"],
+            [aux_policy.coordinator_summary(report) for report in station_reports]).to_dict()
+    except Exception as error:
+        # The archive copy must never stop a run that does not show it.
+        if auxiliary.on("cross_station"):
+            raise
+        coordination = {"insights": [], "error": f"{type(error).__name__}: {error}"}
 
-    lines = [
-        heading,
-        "## Current Metrics",
-        f"- NSE: {_f(metrics.get('NSE'))}",
-        f"- PBIAS: {_f(metrics.get('PBIAS'), '.2f')}",
-        f"- peak_ratio: {_f(metrics.get('peak_ratio'), '.3f')}",
-        f"- lowflow_ratio: {_f(metrics.get('lowflow_ratio'), '.3f')}",
-        f"- peak_timing_bias_days: {_f(metrics.get('peak_timing_bias_days'), '.1f')}",
-        f"- recession_k_ratio: {_f(metrics.get('recession_k_ratio'), '.2f')}",
-        f"- baseflow_index_bias_pct: {_f(metrics.get('baseflow_index_bias_pct'), '.1f')}",
-        "",
-        "## Diagnosis",
-        f"- Primary issue: {diag.get('primary_issue', 'N/A')} ({diag.get('severity', 'N/A')})",
-        f"- Severity score: {_f(diag.get('severity_score'), '.2f')}",
-        f"- Improvement trend: {diag.get('improvement_trend', 'N/A')}",
-    ]
-    # VIC/routing error split: VIC combos only. SWAT+ is integrated -> the
-    # values are NaN/absent, so these lines are skipped for it.
-    def _finite(v):
-        try:
-            return v is not None and not (math.isnan(float(v)) or math.isinf(float(v)))
-        except (TypeError, ValueError):
-            return False
-    if _finite(diag.get("vic_responsibility")):
-        lines.append(f"- VIC responsibility: {_f(diag.get('vic_responsibility'), '.0%')}")
-    if _finite(diag.get("routing_responsibility")):
-        lines.append(f"- Routing responsibility: {_f(diag.get('routing_responsibility'), '.0%')}")
-    lines += [
-        f"- Upstream responsibility: {_f(diag.get('upstream_responsibility'), '.0%')}",
-        "",
-        f"### Reasoning",
-        f"{diag.get('reasoning', 'N/A')}",
-    ]
-
-    if cand_reasoning:
-        lines += ["", "### Worker proposal reasoning", cand_reasoning]
-
-    recs = diag.get("recommendations", []) or []
-    if recs:
-        lines += ["", "## Recommendations"]
-        for i, r in enumerate(recs, 1):
-            param = r.get("param", "?")
-            direction = r.get("direction", "?")
-            magnitude = r.get("magnitude", "")
-            note = r.get("note", "") or r.get("reason", "")
-            mag_str = f" ({magnitude})" if magnitude else ""
-            note_str = f" — {note}" if note else ""
-            lines.append(f"{i}. **{param}** {direction}{mag_str}{note_str}")
-
-    if ledger:
-        lines += [
-            "",
-            "## Ledger summary",
-            f"- Best NSE so far: {_f(ledger.get('best_nse'))}",
-            f"- Stagnation count: {ledger.get('stagnation_count', 0)}",
-            f"- Total entries: {ledger.get('total_entries', 0)}",
-        ]
-
-    fname = f"worker_{sid}_{slug}_diagnostic.md" if slug else f"worker_{sid}_diagnostic.md"
-    with (round_dir / "results" / fname).open("w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    return {"station_reports": station_reports, "coordination_result": coordination}
 
 
 # ---------------------------------------------------------------------------
@@ -2829,109 +1645,140 @@ def _write_worker_diagnostic_md(
 
 def leader_review(state: CalibrationState) -> Dict[str, Any]:
     """Have Leader LLM review the round. Stateless — no conversation history."""
+    from .process_trace import write_round_trace
     shared = _get_shared(state)
     leader: LeaderAgent = shared["leader"]
     round_id = state["round_id"]
     worker_results = state["round_worker_results"]
     phase = CalibrationPhase(state["current_phase_name"])
+    phase_context = decision_phase_context(state)
+    decision_phase = CalibrationPhase(phase_context["decision_target_phase"])
+
+    vector = {row["subbasin_id"]: row.get("best_params") for row in worker_results}
+    expected_stations = {w["subbasin_id"] for w in state["worker_cfgs"]}
+    if set(vector) != expected_stations or len(vector) != len(worker_results):
+        raise ExecutionIntegrityError("Global scoring requires exactly all stations")
+    execution_state = dict(state, centers=vector)
+    for row in worker_results:
+        sid = row["subbasin_id"]
+        _, expected_context_id = context_identity(
+            _build_upstream_soil_info(sid, execution_state, state["worker_cfgs"]),
+            _build_upstream_routing_info(sid, execution_state, state["worker_cfgs"]))
+        if (row.get("ok") is not True or not is_finite(row.get("metrics", {}).get("NSE"))
+                or row.get("upstream_context_id") != expected_context_id):
+            raise ExecutionIntegrityError(f"{sid}: refuse scoring mismatched/nonfinite joint execution")
 
     # Restore leader memory from state
     leader.memory = LeaderMemory()
     leader.memory.rounds = list(state.get("leader_memory_rounds", []))
-    leader.memory.j_history = list(state.get("leader_j_history", []))
     leader.memory.outlet_nse_history = list(state.get("leader_outlet_nse_history", []))
     leader.memory.mean_sub_nse_history = list(state.get("leader_mean_sub_nse_history", []))
-    leader.memory.best_global = dict(state.get("leader_best_global", {
-        "score": float("-inf"), "round_id": -1, "params_by_subbasin": {}
-    }))
+    leader.memory.j_history = list(state.get("leader_j_history", []))
     leader.memory.latest_best_by_subbasin = dict(state.get("leader_latest_best_by_subbasin", {}))
 
-    # Build prompt with token budget
-    diag_block = state.get("diagnostics_prompt_block", "")
-
-    # Use ContextManager for token budget
-    ctx = ContextManager(budget=state.get("leader_token_budget", 50000))
-
-    review_prompt, system_prompt, j_total, outlet_nse, mean_sub_nse, consistency = \
+    leader.factual_runtime_progress = {
+        **phase_context,
+        "rounds_in_current_phase": state.get("rounds_in_current_phase"),
+        "phase_history": list(state.get("phase_history", [])),
+    }
+    # Measured station reports for the compact projection.
+    leader.context_station_reports = state.get("station_reports", [])
+    leader.context_coordination_result = state.get("coordination_result", {})
+    leader.context_exploration = state.get("exploration_summary", "") if round_id <= 1 else ""
+    leader.context_mc_summary = state.get("mc_round_summaries", {}).get(round_id, "")
+    review_prompt, system_prompt, mean_sub_nse, outlet_nse = \
         leader.build_review_prompt(
             round_id=round_id,
             worker_results=worker_results,
-            current_center=state["centers"],
+            current_center=vector,
             current_radius=state["radii"],
-            phase=phase,
+            phase=decision_phase,
             rounds_in_current_phase=state["rounds_in_current_phase"],
-            diagnostics_block=diag_block if diag_block.strip() else None,
-            expected_subbasins=[w["subbasin_id"] for w in state["worker_cfgs"]],
         )
 
     # Call LLM (stateless — single-turn, no conversation history)
     print(f"\n  Leader reviewing round {round_id}...")
     decision = None
     leader_tokens = {"prompt": 0, "completion": 0, "total": 0}
+    decision_source = "llm"
+    fallback_reason = None
+    call_error = None
+    if hasattr(leader.llm, "trace_metadata"):
+        leader.llm.trace_metadata = {"role": "Leader", "round_id": round_id, "phase": phase.value, **phase_context}
     try:
         llm_resp = leader.llm.chat(
             messages=[{"role": "user", "content": review_prompt}],
             system=system_prompt,
-            json_schema=leader.output_schema,
-            meta={
-                "role": "leader",
-                "round": round_id,
-                "phase": str(phase),
-                "n_worker_results": len(worker_results or []),
-            },
         )
-        leader_tokens = {
-            "prompt": llm_resp.prompt_tokens,
-            "completion": llm_resp.completion_tokens,
-            "total": llm_resp.total_tokens,
-        }
+        leader_tokens = call_usage(leader, llm_resp)
         decision = llm_resp.parsed
         if decision is not None:
-            validation = validate_leader_output(
-                decision,
-                expected_subbasins=[w["subbasin_id"] for w in state["worker_cfgs"]],
-                allowed_params=list(state["param_ranges"].keys()),
-            )
+            validation = validate_leader_output(decision)
             if not validation.is_valid:
                 logger.warning("Leader output validation failed: %s", validation.errors)
                 decision = None
+                fallback_reason = "leader_output_validation"
             else:
                 if "round_id" not in decision:
                     decision["round_id"] = round_id
                 if decision.get("stop_or_continue") not in ("continue", "stop"):
                     decision["stop_or_continue"] = "continue"
         if decision is None:
-            logger.warning("Leader LLM returned non-JSON. Using fallback.")
+            logger.warning("Leader LLM returned non-JSON. Applying configured failure policy.")
+            fallback_reason = fallback_reason or "unparsed_response"
     except Exception as e:
-        logger.error("Leader LLM call failed: %s. Using fallback.", e)
+        decision = None
+        logger.error("Leader LLM call failed (%s). Applying configured failure policy.", type(e).__name__)
+        fallback_reason = type(e).__name__
+        call_error = e
 
     if decision is None:
-        decision = leader._fallback_decision(
-            round_id, worker_results, j_total, outlet_nse, mean_sub_nse, phase=phase,
+        recovery = record_recovery(leader, fallback_reason or 'invalid_leader_response',
+            round_id=round_id, phase=phase.value, error=call_error)
+        leader_tokens = call_usage(leader)
+        decision_source = 'neutral_fallback'
+        decision = leader._fallback_decision(round_id, worker_results, phase=decision_phase)
+        if recovery:
+            decision['_recovery'] = recovery
+
+    # Preserve raw Leader proposals inside each guidance; normalize reason aliases and
+    # make the already-unused radius explicitly inactive before downstream handoff.
+    decision = normalize_decision(decision, getattr(leader, "experiment_evidence_refs", []))
+    decision = bind_phase_decision(decision, phase_context)
+
+    # Additive process evidence.
+    if getattr(leader.llm, "enabled", True):
+        write_round_trace(
+            state["round_dir"], round_id, state.get("station_reports", []),
+            decision, worker_results, phase.value,
+            score_values={"mean_sub_nse": mean_sub_nse, "outlet_nse": outlet_nse},
+            auxiliary={**auxiliary.identity(), "J_total": leader.last_j_total,
+                       "coordination_result": state.get("coordination_result", {})},
+            decision_source=decision_source, fallback_reason=fallback_reason,
+            call_id=getattr(leader.llm, "last_call_id", None),
+            attempt_ids=getattr(leader.llm, "last_attempt_ids", []),
         )
 
     # Update leader memory in state
     leader.memory.add_round(
         round_id=round_id,
         worker_results=worker_results,
-        j_total=j_total,
         outlet_nse=outlet_nse,
         mean_sub_nse=mean_sub_nse,
-        consistency_penalty=consistency,
         leader_decision=decision,
+        j_total=leader.last_j_total,
     )
 
-    print(f"  Leader: J_total={j_total:.5f}, outlet_NSE={outlet_nse:.4f}, "
-          f"mean_sub_NSE={mean_sub_nse:.4f}")
+    print(f"  Leader: mean_NSE={mean_sub_nse:.4f}, outlet_NSE={outlet_nse:.4f}")
     print(f"  Strategy: {decision.get('next_round_strategy', 'N/A')}")
 
     return {
         "leader_decision": decision,
+        "leader_phase_context": phase_context,
         "leader_memory_rounds": leader.memory.rounds,
-        "leader_j_history": leader.memory.j_history,
         "leader_outlet_nse_history": leader.memory.outlet_nse_history,
         "leader_mean_sub_nse_history": leader.memory.mean_sub_nse_history,
-        "leader_best_global": leader.memory.best_global,
+        "leader_j_history": leader.memory.j_history,
         "leader_latest_best_by_subbasin": leader.memory.latest_best_by_subbasin,
         "leader_tokens": leader_tokens,
     }
@@ -2942,85 +1789,20 @@ def leader_review(state: CalibrationState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def update_search_state(state: CalibrationState) -> Dict[str, Any]:
-    """Update per-basin centers, radii, and direction history."""
+    """Keep centers/radii and update measured direction evidence once per station."""
     shared = _get_shared(state)
-    leader: LeaderAgent = shared["leader"]
-    workers = shared["workers"]
-    decision = state["leader_decision"]
-    worker_results = state["round_worker_results"]
-    phase = CalibrationPhase(state["current_phase_name"])
-    model_combination = state.get("model_combination", "vic_routing")
-    locked_keys = set(get_locked_keys(
-        phase, model_combination=model_combination,
-    ))
-    param_ranges = state["param_ranges"]
-
-    centers = dict(state["centers"])
-    radii = dict(state["radii"])
-    direction_history = dict(state.get("direction_history", {}))
-
-    # SWAT centers follow the joint bundle set in collect_batch_results;
-    # per-worker NSE improvement must not move them here (that would
-    # rebuild the mixed-round parameter field the bundle exists to prevent).
-    swat_bundle = (state.get("swat_best_bundle")
-                   if _is_joint_model(model_combination) else None)
-    swat_bundle_accepted = (swat_bundle is not None
-                            and swat_bundle.get("round_id") == state["round_id"])
-
-    result_by_sid = {r["subbasin_id"]: r for r in worker_results}
-    for sid in workers:
+    direction_history = copy.deepcopy(state.get("direction_history", {}))
+    result_by_sid = {r["subbasin_id"]: r for r in state["round_worker_results"]}
+    for sid in shared["workers"]:
         result = result_by_sid.get(sid)
-        if not result:
+        if result is None:
             continue
-
-        new_nse = result.get("metrics", {}).get("NSE", float("-inf"))
-        worker_best = workers[sid].ledger.get_best_nse()
-
-        if not _is_joint_model(model_combination) and new_nse >= worker_best:
-            new_center = normalize_params(
-                result.get("best_params", centers[sid]), param_ranges,
-            )
-            for k in locked_keys:
-                new_center[k] = centers[sid].get(k, new_center.get(k, 0))
-            centers[sid] = new_center
-
-        # Radius adjustment
-        guidance = leader.get_worker_guidance(decision, sid)
-        if guidance:
-            hint = guidance.get("search_radius_hint", "keep")
-            if hint not in ("shrink", "expand", "keep"):
-                # The leader schema also allows hold/maintain as keep
-                # synonyms; normalize them here. Any other unknown value
-                # degrades to keep so radii are never silently corrupted.
-                if str(hint).strip().lower() in ("hold", "maintain"):
-                    hint = "keep"
-                else:
-                    logger.debug(
-                        "Unknown search_radius_hint %r for %s; treating as 'keep'.",
-                        hint, sid)
-                    hint = "keep"
-            if hint == "shrink":
-                radii[sid] = {k: v * 0.8 for k, v in radii[sid].items()}
-            elif hint == "expand":
-                radii[sid] = {
-                    k: min(v * 1.3, (param_ranges.get(k, (0, 1))[1] - param_ranges.get(k, (0, 1))[0]) * 0.5)
-                    for k, v in radii[sid].items()
-                }
-
-        # Anti-flip direction update. SWAT improvement is watershed-level:
-        # this round's joint bundle was accepted as a whole.
-        raw_hints = guidance.get("param_adjustments", []) if guidance else []
-        if _is_joint_model(model_combination):
-            improved = swat_bundle_accepted
-        else:
-            improved = new_nse >= worker_best
-        _, direction_history = _apply_anti_flip(direction_history, sid, raw_hints, improved)
-
-    return {
-        "centers": centers,
-        "radii": radii,
-        "direction_history": direction_history,
-    }
+        direction_history = update_direction_history(
+            direction_history, sid, result, round_id=state["round_id"],
+            phase=state["current_phase_name"], input_fingerprint=shared.get("input_fingerprint"),
+            terminal=state.get("is_final_round", False))
+    return {"centers": dict(state["centers"]), "radii": dict(state["radii"]),
+            "direction_history": direction_history}
 
 
 # ---------------------------------------------------------------------------
@@ -3057,20 +1839,24 @@ def record_round(state: CalibrationState) -> Dict[str, Any]:
             best_params=result.get("best_params", {}),
             metrics=result.get("metrics", {}),
             score_local=result.get("score_local", 0),
+            ok=result.get("ok") is True,
             leader_guidance=guidance,
             analysis=result.get("analysis", ""),
             phase=phase.value,
         )
+        if worker.memory.history and result.get("experiment_feedback"):
+            worker.memory.history[-1]["experiment_feedback"] = result["experiment_feedback"]
+        if worker.memory.history and result.get("attribution_evidence"):
+            # Separate from shared trial feedback: Leader never receives this E view.
+            worker.memory.history[-1]["attribution_evidence"] = result["attribution_evidence"]
         worker_memories[sid] = worker.memory.to_checkpoint()
 
     # Write round outputs
-    j_total = state["leader_j_history"][-1] if state.get("leader_j_history") else 0
     outlet_nse = state["leader_outlet_nse_history"][-1] if state.get("leader_outlet_nse_history") else 0
     mean_sub_nse = state["leader_mean_sub_nse_history"][-1] if state.get("leader_mean_sub_nse_history") else 0
 
     # Worker-to-worker messages
     comm_totals = dict(state.get("comm_totals", {}))
-    worker_cfg_by_sid = {w["subbasin_id"]: w for w in state["worker_cfgs"]}
     result_by_sid = {r["subbasin_id"]: r for r in worker_results}
 
     for w_cfg in state["worker_cfgs"]:
@@ -3079,10 +1865,12 @@ def record_round(state: CalibrationState) -> Dict[str, Any]:
             result = result_by_sid.get(sid, {})
             msg = {
                 "round_id": round_id,
-                "direction": "worker_to_worker",
+                "direction": "upstream_parameter_coupling",
+                "natural_language_worker_exchange": False,
                 "from_subbasin": sid,
                 "to_subbasin": ds,
-                "upstream_locked_params": result.get("best_params", {}),
+                "upstream_locked_params": (state["confirmation_vector"] if state.get("is_final_round") else state["centers"])[sid],
+                "downstream_context_id": result_by_sid.get(ds, {}).get("upstream_context_id"),
             }
             _write_json(round_dir / "messages" / f"{sid}_to_{ds}.json", msg)
             comm_totals["worker_to_worker"] = comm_totals.get("worker_to_worker", 0) + 1
@@ -3099,43 +1887,49 @@ def record_round(state: CalibrationState) -> Dict[str, Any]:
         })
         comm_totals["worker_to_leader"] = comm_totals.get("worker_to_leader", 0) + 1
 
+    executed_vector = {sid: row["best_params"] for sid, row in result_by_sid.items()}
+    if set(executed_vector) != {w["subbasin_id"] for w in state["worker_cfgs"]}:
+        raise ExecutionIntegrityError("Joint round missing a configured station")
+    execution_state = dict(state, centers=executed_vector)
+    for sid, row in result_by_sid.items():
+        _, expected_id = context_identity(_build_upstream_soil_info(sid, execution_state, state["worker_cfgs"]),
+                                         _build_upstream_routing_info(sid, execution_state, state["worker_cfgs"]))
+        if row.get("upstream_context_id") != expected_id or not is_finite(row.get("metrics", {}).get("NSE")) or row.get("ok") is not True:
+            raise ExecutionIntegrityError(f"{sid}: global round does not form one finite consistent joint vector")
+    receipt = {"protocol": "tra_dual_knowledge_joint_execution_v1", "round_id": round_id,
+               "status": "consistent", "vector_sha256": vector_fingerprint(executed_vector),
+               "params_by_subbasin": executed_vector,
+               "station_execution": {sid: row["execution_identity"] for sid,row in result_by_sid.items()}}
+    if state.get("is_final_round"):
+        if vector_fingerprint(executed_vector) != state["confirmation_receipt"]["vector_sha256"]:
+            raise ExecutionIntegrityError("Terminal vector differs from frozen highest-mean joint vector")
+        receipt["confirmation_source"] = state["confirmation_receipt"]
+    _write_json(round_dir / "joint_execution_receipt.json", receipt)
+
     # Leader decision markdown
-    _write_leader_decision_md(round_dir, round_id, j_total, outlet_nse, mean_sub_nse, decision)
+    _write_leader_decision_md(round_dir, round_id, outlet_nse, mean_sub_nse, decision)
 
     # Round meta
     meta = {
         "round_id": round_id,
         "phase": phase.value,
+        "leader_guidance_identity": decision.get("_guidance_identity"),
         "start_time_utc": state.get("round_start_time", ""),
         "end_time_utc": _utc_now(),
-        "j_total": round(j_total, 6),
         "outlet_nse": round(outlet_nse, 4),
         "mean_sub_nse": round(mean_sub_nse, 4),
         "decision": decision.get("stop_or_continue", "continue"),
         "strategy": decision.get("next_round_strategy", ""),
     }
-    # SWAT: note which joint bundle is the current watershed-level best
-    # (ledgers keep their per-worker entries above; they just no longer
-    # drive swat centers).
-    if _is_joint_model(state.get("model_combination", "vic_routing")):
-        bundle = state.get("swat_best_bundle")
-        if bundle is not None:
-            meta["swat_best_bundle"] = {
-                "round_id": bundle.get("round_id"),
-                "strategy_index": bundle.get("strategy_index"),
-                "j_total": bundle.get("j_total"),
-                "mean_nse": bundle.get("mean_nse"),
-                "accepted_this_round": bundle.get("round_id") == round_id,
-            }
     # Include token usage if available
     leader_tok = state.get("leader_tokens", {})
-    if leader_tok and leader_tok.get("total", 0) > 0:
+    if leader_tok and (leader_tok.get("total", 0) > 0 or leader_tok.get("unknown_usage_attempts", 0) > 0):
         meta["leader_tokens"] = leader_tok
     # Collect worker tokens from results
     worker_tok_list = []
     for wr in worker_results:
         wt = wr.get("llm_tokens")
-        if wt and wt.get("total", 0) > 0:
+        if wt and (wt.get("total", 0) > 0 or wt.get("unknown_usage_attempts", 0) > 0):
             worker_tok_list.append({"subbasin": wr["subbasin_id"], **wt})
     if worker_tok_list:
         meta["worker_tokens"] = worker_tok_list
@@ -3147,10 +1941,9 @@ def record_round(state: CalibrationState) -> Dict[str, Any]:
     }
 
 
-def _write_leader_decision_md(round_dir, round_id, j_total, outlet_nse, mean_sub_nse, decision):
+def _write_leader_decision_md(round_dir, round_id, outlet_nse, mean_sub_nse, decision):
     lines = [
         f"# Round {round_id} Leader Decision\n",
-        f"- J_total: {j_total:.5f}",
         f"- Outlet NSE: {outlet_nse:.4f}",
         f"- Mean Sub-basin NSE: {mean_sub_nse:.4f}",
         f"- Trend: {decision.get('global_score_trend', 'N/A')}",
@@ -3167,149 +1960,87 @@ def _write_leader_decision_md(round_dir, round_id, j_total, outlet_nse, mean_sub
 # ---------------------------------------------------------------------------
 
 def check_phase_transition_node(state: CalibrationState) -> Dict[str, Any]:
-    """Check if current phase should transition to next.
-
-    Tracks per-phase plateau detection using mean_sub_nse. If the best
-    in-phase mean_sub_nse has not improved for `patience_rounds` consecutive
-    rounds, advances the phase early.
-
-    On VIC_ONLY → ROUTING_ONLY transition, cache each basin's VIC fluxes
-    so subsequent routing-only rounds can skip the VIC simulation.
-    On ROUTING_ONLY → JOINT transition, clear the cache so JOINT rounds
-    re-run VIC with the joint-tunable params.
-    When the LAST phase ends (patience or max_rounds), schedule one
-    mandatory final force-best round via the `force_final_round` flag.
-    """
+    """Fixed caps by default; explicit patience excludes MC and invalid rounds."""
+    from .baseline_control import phase_progress
+    if state.get("is_final_round"):
+        return {"phase_transitioned": False}
+    progress, valid = phase_progress(state)
     pipeline = state["phase_pipeline"]
-    phase_idx = state["current_phase_idx"]
-    rounds_in_phase = state["rounds_in_current_phase"]
-
-    # ── Plateau tracking ─────────────────────────────────────────────
-    msn_history = state.get("leader_mean_sub_nse_history", [])
-    latest_msn = msn_history[-1] if msn_history else float("-inf")
-    best_in_phase = state.get("best_msn_in_phase", float("-inf"))
-    rounds_since_improvement = state.get("rounds_since_improvement_in_phase", 0)
-
-    # Suppress patience increment during MC rounds (they explore aggressively
-    # and individual rounds rarely beat the cum-best — we let MC complete
-    # without forcing transition).
-    in_mc_window = False
-    cur_phase = pipeline[phase_idx] if phase_idx < len(pipeline) else None
-    if cur_phase:
-        in_mc_window = rounds_in_phase <= cur_phase.get("mc_rounds", 0)
-
-    # SWAT patience follows joint-bundle acceptance — the same criterion
-    # that moves centers (see _swat_update_best_bundle) — so patience and
-    # centers can never diverge. Other combinations (and swat rounds before
-    # any bundle exists, e.g. a resumed pre-bundle checkpoint) keep the
-    # legacy mean_sub_nse plateau rule unchanged.
-    swat_bundle = (state.get("swat_best_bundle")
-                   if _is_joint_model(state.get("model_combination", "vic_routing"))
-                   else None)
-    if swat_bundle is not None:
-        improved_this_round = swat_bundle.get("round_id") == state.get("round_id")
-    else:
-        improved_this_round = latest_msn > best_in_phase
-    if latest_msn > best_in_phase:
-        best_in_phase = latest_msn
-    if improved_this_round:
-        rounds_since_improvement = 0
-    elif not in_mc_window:
-        rounds_since_improvement += 1
-
+    idx = state["current_phase_idx"]
     should_trans, next_idx, reason = check_phase_transition(
-        pipeline, phase_idx, rounds_in_phase, rounds_since_improvement,
+        pipeline, idx, state["rounds_in_current_phase"],
+        progress["rounds_without_improvement_in_phase"] if valid else 0,
     )
+    if not should_trans:
+        return {**progress, "phase_transitioned": False}
+    if next_idx is None:
+        # Confirm the selected complete parameter state within the round cap.
+        return {**progress, "phase_transitioned": False, "force_final_round": True}
+    new_name = pipeline[next_idx]["name"]
+    _require_phase_transition_centers(state)
+    cache_event = _configure_phase_cache(state, new_name)
+    escape_update = {}
+    escape_receipt = {}
+    if state.get("team_config", {}).get("method", "MADR") == "SADR":
+        escape_update = {"escape_states": initial_escape_states(state["worker_cfgs"])}
+        escape_receipt = {"escape_reset": {"reason":"active_parameter_phase_changed",
+            "global_ledger_preserved":True,"previous_progress":copy.deepcopy(state.get("escape_states",{})),
+            "subbasin_ids":list(escape_update["escape_states"])}}
+    history = list(state.get("phase_history", []))
+    history.append({"from_phase": state["current_phase_name"], "to_phase": new_name,
+                    "at_round": state["round_id"], "reason": reason,
+                    "mean_nse": (state.get("leader_mean_sub_nse_history") or [None])[-1],
+                    "cache": cache_event, **escape_receipt})
+    return {"current_phase_idx": next_idx, "current_phase_name": new_name,
+            "rounds_in_current_phase": 0, "phase_history": history,
+            "phase_transitioned": True, **escape_update,
+            "direction_history": {sid: {} for sid in state.get("direction_history", {})},
+            "best_mean_nse_in_phase": None, "rounds_without_improvement_in_phase": 0}
 
-    # Skip transition logic on a final-round invocation (we shouldn't move
-    # phases after the user-mandated final force_best round runs).
-    if state.get("is_final_round", False):
-        return {
-            "phase_transitioned": False,
-            "best_msn_in_phase": best_in_phase,
-            "rounds_since_improvement_in_phase": rounds_since_improvement,
-        }
 
-    if should_trans:
-        old_name = state["current_phase_name"]
-        phase_history = list(state.get("phase_history", []))
-        j_hist = state.get("leader_j_history", [])
 
-        # ── Case A: advance to next phase ──
-        if next_idx is not None:
-            next_phase = pipeline[next_idx]
-            new_name = next_phase["name"]
-            phase_history.append({
-                "from_phase": old_name,
-                "to_phase": new_name,
-                "at_round": state["round_id"],
-                "j_total": j_hist[-1] if j_hist else None,
-                "reason": reason,
-            })
-            print(f"\n  >>> PHASE TRANSITION: {old_name} -> {new_name}")
-            print(f"      ({reason})")
+def _require_phase_transition_centers(state):
+    """A phase switch may only freeze/clear cache for a measured complete accepted vector."""
+    expected = {w["subbasin_id"] for w in state["worker_cfgs"]}
+    centers = state.get("centers", {})
+    records = state.get("accepted_center_records", {})
+    if not expected or set(centers) != expected or set(records) != expected:
+        raise ExecutionIntegrityError("Phase transition requires every accepted center and measured record")
+    all_keys = set(model_spec.active().keys)
+    for sid in sorted(expected):
+        center, record = centers[sid], records[sid]
+        if (not isinstance(center, dict) or not all_keys.issubset(center)
+                or not all(is_finite(center[k]) for k in all_keys)
+                or not finite_success(record) or record.get("params") != center):
+            raise ExecutionIntegrityError(f"{sid}: invalid or unmeasured center before phase transition")
+        _, actual_context = context_identity(
+            _build_upstream_soil_info(sid, state, state["worker_cfgs"]),
+            _build_upstream_routing_info(sid, state, state["worker_cfgs"]))
+        if record.get("upstream_context_id") != actual_context:
+            raise ExecutionIntegrityError(f"{sid}: stale upstream background before phase transition")
 
-            shared = _get_shared(state)
-            executor: ModelExecutor = shared["vic_executor"]
-            output_root = Path(state["output_root"])
-            # Land-surface → routing transition: cache the land-surface output
-            # so routing-only rounds can skip rerunning it. Generic phase-name
-            # matching here covers VIC_ONLY → ROUTING_ONLY (vic_routing combo)
-            # and VIC_ONLY → CAMA_FLOOD_ONLY (vic_cama_flood combo).
-            land_to_routing = old_name == "VIC_ONLY" and new_name in (
-                "ROUTING_ONLY", "CAMA_FLOOD_ONLY",
+
+def _configure_phase_cache(state, phase_name, executor=None):
+    executor = executor or _get_shared(state)["vic_executor"]
+    executor.reference_phase = phase_name
+    if not state["team_config"].get("routing_cache", {}).get("enabled", True):
+        return {"enabled": False}
+    # Routing-only rounds reuse fixed land-surface output; every later phase runs the full model again.
+    routing_phase = model_spec.active().routing_phase
+    names = model_spec.active().phase_names
+    if routing_phase is not None and phase_name in names[names.index(routing_phase) + 1:]:
+        return executor.clear_routing_cache(remove_flux=True)
+    if phase_name != routing_phase:
+        return {"enabled": True, "action": "none"}
+    statuses = {}
+    for level in state["topo_levels"]:
+        for sid in level:
+            statuses[sid] = executor.prepare_routing_cache(
+                sid, state["centers"][sid],
+                upstream_soil_info=_build_upstream_soil_info(sid, state, state["worker_cfgs"]),
+                upstream_routing_info=_build_upstream_routing_info(sid, state, state["worker_cfgs"]),
             )
-            routing_to_joint = old_name in (
-                "ROUTING_ONLY", "CAMA_FLOOD_ONLY",
-            ) and new_name == "JOINT"
-            if land_to_routing:
-                executor.cache_intermediates_for_routing(
-                    state["centers"], output_root, state, state["worker_cfgs"],
-                )
-            elif routing_to_joint:
-                executor.clear_intermediate_cache()
-
-            direction_history = {sid: {} for sid in state.get("direction_history", {})}
-            return {
-                "current_phase_idx": next_idx,
-                "current_phase_name": new_name,
-                "rounds_in_current_phase": 0,
-                "phase_history": phase_history,
-                "phase_transitioned": True,
-                "direction_history": direction_history,
-                "best_msn_in_phase": float("-inf"),       # reset per new phase
-                "rounds_since_improvement_in_phase": 0,
-            }
-
-        # ── Case B: last phase ended → schedule final force_best round ──
-        phase_history.append({
-            "from_phase": old_name,
-            "to_phase": "FINAL",
-            "at_round": state["round_id"],
-            "j_total": j_hist[-1] if j_hist else None,
-            "reason": reason,
-        })
-        print(f"\n  >>> LAST PHASE COMPLETE in {old_name}: {reason}")
-        print(f"  >>> Scheduling mandatory FINAL force-best round.")
-        return {
-            "phase_transitioned": False,
-            "force_final_round": True,
-            "phase_history": phase_history,
-            "best_msn_in_phase": best_in_phase,
-            "rounds_since_improvement_in_phase": rounds_since_improvement,
-        }
-
-    return {
-        "phase_transitioned": False,
-        "best_msn_in_phase": best_in_phase,
-        "rounds_since_improvement_in_phase": rounds_since_improvement,
-    }
-
-
-# NOTE: _cache_vic_fluxes_for_routing / _clear_vic_flux_cache previously lived
-# here; they moved to scripts/executors/vic_routing.py as part of the
-# ModelExecutor refactor (2026-06-23). graph_nodes now calls
-# executor.cache_intermediates_for_routing / clear_intermediate_cache.
+    return {"enabled": True, "stations": statuses}
 
 
 # ---------------------------------------------------------------------------
@@ -3317,19 +2048,11 @@ def check_phase_transition_node(state: CalibrationState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def check_round_continuation(state: CalibrationState) -> Dict[str, Any]:
-    """Determine if calibration should continue or stop.
-
-    Stops when EITHER:
-      - the round we just ran was the mandatory final force-best round
-        (signalled by `is_final_round=True` in state), OR
-      - the global max_rounds safety cap was reached.
-    """
+    """Determine if calibration should continue or stop."""
     round_id = state["round_id"]
     max_rounds = state["max_rounds"]
 
-    if state.get("is_final_round", False):
-        return {"should_continue": False}
-    if round_id >= max_rounds:
+    if round_id >= max_rounds or state.get("is_final_round", False):
         return {"should_continue": False}
 
     return {"should_continue": True}
@@ -3349,7 +2072,6 @@ def should_continue(state: CalibrationState) -> str:
 def finalize(state: CalibrationState) -> Dict[str, Any]:
     """Write final summary and convergence outputs."""
     output_root = Path(state["output_root"])
-    best = state.get("leader_best_global", {})
 
     summary = {
         "output_root": str(output_root),
@@ -3357,18 +2079,83 @@ def finalize(state: CalibrationState) -> Dict[str, Any]:
         "rounds_executed": state.get("round_id", 0),
         "final_phase": state.get("current_phase_name", ""),
         "phase_history": state.get("phase_history", []),
-        "best_round": best.get("round_id", -1),
-        "best_global_score": best.get("score", float("-inf")),
-        "best_params_by_subbasin": best.get("params_by_subbasin", {}),
-        "j_history": state.get("leader_j_history", []),
+        "representative_selection": "max_mean_nse_complete_round",
+        "best_round": None,
+        "auxiliary_information": auxiliary.identity(),
+        "best_mean_nse": None,
+        "best_params_by_subbasin": {},
+        "mean_nse_history": state.get("leader_mean_sub_nse_history", []),
         "outlet_nse_history": state.get("leader_outlet_nse_history", []),
         "communication_totals": state.get("comm_totals", {}),
         "end_time_utc": _utc_now(),
     }
+    shared = _get_shared(state)
+    from .run_contract import is_test_run
+    from .process_trace import get_trace_errors
+    errors = get_trace_errors(output_root)
+    summary.update({"execution_accounting": shared["vic_executor"].get_accounting(),
+                    "input_fingerprint": shared["input_fingerprint"],
+                    "protocol_id": state["team_config"].get("protocol_id"),
+                    "trace_errors": errors,
+                    "audit_complete": not any(e.get("critical", True) for e in errors),
+                    "test_only": is_test_run(state["team_config"], state.get("mode"), state.get("dry_run", False)),
+                    "early_final_confirmation": state.get("force_final_round", False)})
+    from .run_contract import audit_budget
+    from .representative_result import (export_representative, select_representative_round,
+                                        export_final_confirmation, RESULT_EXPORT_PROTOCOL)
+    summary["result_export_protocol"] = RESULT_EXPORT_PROTOCOL
+    validation_errors = []
+    try:
+        budget = audit_budget(output_root, state["team_config"], state["round_id"],
+                              summary["execution_accounting"], state.get("is_final_round", False))
+        summary["execution_budget"] = budget
+        if not budget["aligned"]:
+            validation_errors.append({"kind": "candidate_budget", "message": "Scheduled and recorded candidate budgets differ"})
+    except Exception as error:
+        validation_errors.append({"kind": "candidate_budget", "message": str(error)})
+    try:
+        station_ids = [w["subbasin_id"] for w in state["worker_cfgs"]]
+        selected = select_representative_round(output_root, state["round_id"], station_ids)
+        summary.update({"best_round": selected["selected_round_id"],
+                        "best_mean_nse": selected["mean_nse"],
+                        "best_params_by_subbasin": {sid: row["effective_parameters"]
+                            for sid, row in selected["station_results"].items()},
+                        "representative_metrics_by_subbasin": {sid: row["metrics"]
+                            for sid, row in selected["station_results"].items()},
+                        "representative_selection_complete": selected["selection_complete"]})
+        exported = export_representative(output_root, output_root / "representative_result",
+                                          state["round_id"], station_ids)
+        summary["representative_export"] = exported
+        summary["online_best_round_aggregate"] = {
+            "round_id": selected["selected_round_id"], "mean_nse": selected["mean_nse"],
+            "export_dir": "representative_result", "upstream_vector_audit": exported["upstream_vector_audit"],
+        }
+        if not selected["selection_complete"]:
+            validation_errors.append({"kind": "representative_selection", "message": "Missing or invalid main rounds; selection is provisional"})
+    except Exception as error:
+        validation_errors.append({"kind": "representative_export", "message": str(error)})
+    try:
+        confirmation = export_final_confirmation(output_root, output_root / "final_confirmation_result",
+                                                   state["round_id"], station_ids)
+        summary["final_confirmation_export"] = confirmation
+        summary["final_confirmation_round"] = confirmation["selected_round_id"]
+        summary["final_confirmation_mean_nse"] = confirmation["mean_nse"]
+    except Exception as error:
+        validation_errors.append({"kind": "final_confirmation_export", "message": str(error)})
+    try:
+        summary['llm_usage_accounting'] = summarize_attempt_usage(output_root)
+    except Exception as error:
+        validation_errors.append({'kind': 'llm_usage_accounting', 'message': type(error).__name__})
+    try:
+        summary["llm_recovery_accounting"] = summarize_recovery(output_root)
+    except Exception as error:
+        validation_errors.append({"kind": "llm_recovery_accounting", "message": type(error).__name__})
+    summary["protocol_validation_errors"] = validation_errors
+    summary["audit_complete"] = summary["audit_complete"] and not validation_errors
     _write_json(output_root / "final_summary.json", summary)
 
     print(f"\nCalibration complete. Results: {output_root}")
-    print(f"Best round: {best.get('round_id', -1)}, J_total: {best.get('score', 0):.5f}")
+    print(f"Representative round: {summary['best_round']}, mean NSE: {summary['best_mean_nse']}")
 
     return _to_native({"final_summary": summary})
 
@@ -3376,7 +2163,6 @@ def finalize(state: CalibrationState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Conditional edges
 # ---------------------------------------------------------------------------
-
 
 def needs_exploration(state: CalibrationState) -> str:
     """Conditional edge after check_exploration."""

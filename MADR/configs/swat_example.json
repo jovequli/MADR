@@ -1,0 +1,382 @@
+{
+  "run_name": "MADR_swat_example",
+  "max_rounds": 90,
+  "max_parallel_workers": 1,
+  "simulation_period": {
+    "start_year": 1979,
+    "end_year": 1990
+  },
+  "initial_exploration": {
+    "enabled": false,
+    "n_near": 10,
+    "n_random": 40,
+    "mode": "fresh",
+    "seed": 2026100503
+  },
+  "auxiliary_information": {
+    "components": ["stagnation_count", "coverage_directions", "step_rule"]
+  },
+  "model_binding": {
+    "mode": "real"
+  },
+  "outlet_subbasin_id": "lanzhou",
+  "phase_config": {
+    "pipeline": [
+      {
+        "name": "SWATPLUS_HRU",
+        "max_rounds": 90,
+        "mc_rounds": 16,
+        "mc_candidates": 3,
+        "patience_rounds": null
+      }
+    ]
+  },
+  "param_ranges": {
+    "cn2": [
+      -50.0,
+      50.0
+    ],
+    "cn3_swf": [
+      0.01,
+      0.99
+    ],
+    "esco": [
+      0.01,
+      0.99
+    ],
+    "epco": [
+      0.01,
+      0.99
+    ],
+    "petco": [
+      0.5,
+      1.5
+    ],
+    "awc": [
+      -50.0,
+      50.0
+    ],
+    "k": [
+      -80.0,
+      80.0
+    ],
+    "perco": [
+      0.01,
+      0.99
+    ],
+    "canmx": [
+      0.0,
+      100.0
+    ],
+    "lat_ttime": [
+      0.5,
+      180.0
+    ],
+    "alpha": [
+      0.0,
+      1.0
+    ],
+    "flo_min": [
+      0.0,
+      20.0
+    ],
+    "revap_co": [
+      0.02,
+      0.2
+    ],
+    "revap_min": [
+      0.0,
+      20.0
+    ],
+    "deep_seep": [
+      0.001,
+      0.4
+    ]
+  },
+  "initial_param_center": {
+    "cn2": 0.0,
+    "cn3_swf": 0.5,
+    "esco": 0.55,
+    "epco": 0.4,
+    "petco": 1.0,
+    "awc": 0.0,
+    "k": 0.0,
+    "perco": 0.85,
+    "canmx": 1.0,
+    "lat_ttime": 5.0,
+    "alpha": 0.013,
+    "flo_min": 5.0,
+    "revap_co": 0.02,
+    "revap_min": 5.0,
+    "deep_seep": 0.05
+  },
+  "initial_radius": {
+    "cn2": 10.0,
+    "cn3_swf": 0.098,
+    "esco": 0.098,
+    "epco": 0.098,
+    "petco": 0.1,
+    "awc": 10.0,
+    "k": 16.0,
+    "perco": 0.098,
+    "canmx": 10.0,
+    "lat_ttime": 17.95,
+    "alpha": 0.1,
+    "flo_min": 2.0,
+    "revap_co": 0.018,
+    "revap_min": 2.0,
+    "deep_seep": 0.0399
+  },
+  "leader": {
+    "agent_id": "leader_lanzhou",
+    "model": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "max_tokens": 16384,
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "timeout_sec": 600.0,
+    "max_retries": 5,
+    "retry_delay_sec": 2.0,
+    "base_url": "https://api.anthropic.com",
+    "extra_params": {
+      "prompt_cache_system": true,
+      "retry_max_tokens": 32768,
+      "temperature_policy": "omit"
+    }
+  },
+  "protocol_id": "E_phase_MC_three_fresh90_20261005",
+  "method": "MADR",
+  "warmup_period": {
+    "start_year": 1979,
+    "end_year": 1980
+  },
+  "evaluation_period": {
+    "start_year": 1981,
+    "end_year": 1990
+  },
+  "random_seed": 2026100503,
+  "runtime_audit": {
+    "enabled": true,
+    "retain_candidates": true
+  },
+  "routing_cache": {
+    "enabled": true
+  },
+  "output_root": "outputs/MADR_swat_example",
+  "representative_selection": "max_mean_nse_complete_round",
+  "representative_tie_break": "earliest_round",
+  "test_only": false,
+  "transport_protocol": "api",
+  "llm_failure_policy": {
+    "mode": "hold_center",
+    "max_attempts": 5,
+    "retry_delay_sec": 2.0,
+    "timeout_sec": 600.0
+  },
+  "experiment_protocol": {
+    "name": "tra_dual_knowledge_optional_trial_v3",
+    "radius_policy": "inactive",
+    "anti_flip_policy": "measured_direction_momentum_v1",
+    "feedback": "selected_candidate"
+  },
+  "static_input_protocol": {
+    "protocol": "minimal_static_sources_v1",
+    "storage": "markdown",
+    "worker_content": "minimal"
+  },
+  "worker_evidence_mode": "existing",
+  "prompt_visibility_protocol": {
+    "protocol": "minimal_prompt_visibility_v1",
+    "arm": "control"
+  },
+  "api_profile_id": "anthropic_cached",
+  "context_delivery_protocol": {
+    "protocol": "minimal_context_delivery_v1",
+    "arm": "E_refined"
+  },
+  "comparison_variant": "E_refined",
+  "context_efficiency": {
+    "deduplicate_feedback_records": false,
+    "lossless_history": false
+  },
+  "current_evidence_protocol": {
+    "protocol": "E_current_reference_v1",
+    "enabled": true
+  },
+  "_comment": "SWAT+ example with two nested gauges and monthly observations. Replace every /path/to value and the HRU lists with those of your model. One phase: all 15 parameters are adjustable in every round. surlag and the channel roughness chn are one value for the whole basin and are not calibrated; set them with \"fixed_parameters\" if the model's own values should not be used.",
+  "center_reference_cache": {
+    "enabled": true
+  },
+  "model_combination": "swat",
+  "txtinout_template": "/path/to/TxtInOut",
+  "swatplus_exe": "/path/to/swatplus",
+  "subbasin_attrs_file": "/path/to/subbasin_attrs.json",
+  "workers": [
+    {
+      "agent_id": "worker_tangnaihai",
+      "subbasin_id": "tangnaihai",
+      "station_code": "TNH",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/observations/tangnaihai_monthly.txt",
+      "neighbors_downstream": [
+        "lanzhou"
+      ],
+      "is_outlet": false,
+      "hru_fids": [
+        11,
+        17,
+        22,
+        25,
+        27,
+        31,
+        33,
+        34,
+        36,
+        37,
+        41,
+        44,
+        47,
+        50,
+        54,
+        55,
+        57,
+        58,
+        60,
+        64,
+        66,
+        74
+      ],
+      "subbasin_attrs_file": "/path/to/subbasin_attrs.json",
+      "txtinout_template": "/path/to/TxtInOut",
+      "swatplus_exe": "/path/to/swatplus"
+    },
+    {
+      "agent_id": "worker_lanzhou",
+      "subbasin_id": "lanzhou",
+      "station_code": "LZ",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/observations/lanzhou_monthly.txt",
+      "neighbors_downstream": [],
+      "is_outlet": true,
+      "hru_fids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89
+      ],
+      "subbasin_attrs_file": "/path/to/subbasin_attrs.json",
+      "txtinout_template": "/path/to/TxtInOut",
+      "swatplus_exe": "/path/to/swatplus"
+    }
+  ]
+}

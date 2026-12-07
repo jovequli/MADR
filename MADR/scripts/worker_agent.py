@@ -1,62 +1,36 @@
 #!/usr/bin/env python3
-"""Worker Agent: LLM-driven sub-basin calibrator (cali5.2_LW).
+"""Worker parameter proposals from numerical evidence, history and Leader guidance.
 
-Each worker uses LLM to propose DIRECT parameter values based on
-diagnosis and history. Falls back to WorkerExecutor (code-based
-lookup table) on LLM failure or during escape mode.
-
-Design reference: ZoneAgent pattern (~2200 tokens per LLM call).
+A call that still fails after the configured attempts holds the accepted center.
 """
 
 from __future__ import annotations
+from .prompt_source import PromptSource
+from .context_delivery import (validate_context_delivery_protocol, render_context_system, build_worker_prompt)
+from .prompt_visibility import validate_prompt_visibility_protocol, visibility_metadata
+from .metric_evidence import METRIC_KEYS, finite
 
 import json
+from copy import deepcopy
 import logging
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .llm_client import LLMClient, LLMResponse
+from .llm_client import LLMClient
+from .llm_failure_policy import record_recovery, call_usage
 from .param_validator import (
-    PARAM_KEYS,
-    SOIL_PARAM_KEYS,
-    ROUTING_PARAM_KEYS,
-    SWAT_PARAM_KEYS,
-    WFLOW_PARAM_KEYS,
-    DEFAULT_RANGES,
-    CalibrationPhase,
-    get_tunable_keys,
-    get_locked_keys,
+    default_ranges,
     enforce_phase_locks,
     normalize_params,
-    fallback_rule_based_candidates,
     clamp,
 )
 from .worker_ledger import WorkerLedger
-from .worker_state import WorkerExecutor
-from .worker_diagnostics import diagnose_round, DiagnosisResult
 
 logger = logging.getLogger(__name__)
-
-from .prompt_loader import resolve_prompts_dir
-
-SCHEMAS_DIR = Path(__file__).parent.parent / "schemas"
-
-
-def _load_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
-
-
-def _load_json(path: Path) -> Dict:
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------
 # Worker memory (sliding window)
 # ---------------------------------------------------------------------------
-
-# History-table windowing: keep baseline + best + recent rows, cap total rows.
-MAX_HISTORY_ROWS = 15
-
 
 class WorkerMemory:
     """Sliding-window history for a worker agent."""
@@ -90,122 +64,34 @@ class WorkerMemory:
             "worker_analysis": worker_analysis,
         })
 
-    def _windowed_history(self) -> Tuple[List[Dict[str, Any]], str]:
-        """Window history rows: baseline + best + recent, capped at MAX_HISTORY_ROWS.
+    def format_full_history_table(self, phase: str = "VIC_ONLY", exclude_latest_mc: bool = False) -> str:
+        """Format retained round history as a compact table.
 
-        Returns (entries, omission_note); note is "" when nothing is omitted.
-        """
-        if len(self.history) <= MAX_HISTORY_ROWS:
-            return list(self.history), ""
-
-        def _nse(entry):
-            v = entry.get("metrics", {}).get("NSE")
-            try:
-                f = float(v)
-                return f if f == f else float("-inf")  # NaN -> -inf
-            except (ValueError, TypeError):
-                return float("-inf")
-
-        best_idx = max(range(len(self.history)), key=lambda i: _nse(self.history[i]))
-        n_recent = MAX_HISTORY_ROWS - 2
-        keep = {0, best_idx} | set(range(len(self.history) - n_recent, len(self.history)))
-        kept = [self.history[i] for i in sorted(keep)]
-        omitted = len(self.history) - len(kept)
-        note = f"[{omitted} middle rounds omitted; showing baseline + best + last {n_recent}]"
-        return kept, note
-
-    def _swat_varied_cols(self) -> Tuple[List[Tuple[str, str, str, Any]], str]:
-        """Pick SWAT param columns: only params that VARIED across history.
-
-        Capped at 10 columns, most-varied first. Returns (cols, header_note);
-        the note names params hidden because they never changed.
-        """
-        keys = [k for k in SWAT_PARAM_KEYS
-                if any(k in e.get("params", {}) for e in self.history)]
-        if not keys:
-            keys = list(SWAT_PARAM_KEYS)
-
-        def _n_distinct(k):
-            vals = set()
-            for e in self.history:
-                v = e.get("params", {}).get(k)
-                try:
-                    vals.add(format(float(v), ".6g"))
-                except (ValueError, TypeError):
-                    vals.add("?")
-            return len(vals)
-
-        distinct = {k: _n_distinct(k) for k in keys}
-        varied = sorted(
-            [k for k in keys if distinct[k] > 1],
-            key=lambda k: (-distinct[k], keys.index(k)),
-        )
-        shown = varied[:10] if varied else keys[:10]
-        hidden_static = [k for k in keys if distinct[k] <= 1 and k not in shown]
-        notes = []
-        if hidden_static:
-            notes.append("hidden (never changed): " + ", ".join(hidden_static))
-        if len(varied) > 10:
-            notes.append("hidden (over 10-column cap): " + ", ".join(varied[10:]))
-        note = "[" + "; ".join(notes) + "]" if notes else ""
-        cols = [(k, k, ".3g", None) for k in shown]
-        return cols, note
-
-    def _wflow_varied_cols(self) -> Tuple[List[Tuple[str, str, str, Any]], str]:
-        """Pick wflow_sbm param columns: params that VARIED across history.
-
-        Mirrors :meth:`_swat_varied_cols` but over WFLOW_PARAM_KEYS (6 knobs).
-        Capped at 10 columns (never hit with 6 params); most-varied first.
-        """
-        keys = [k for k in WFLOW_PARAM_KEYS
-                if any(k in e.get("params", {}) for e in self.history)]
-        if not keys:
-            keys = list(WFLOW_PARAM_KEYS)
-
-        def _n_distinct(k):
-            vals = set()
-            for e in self.history:
-                v = e.get("params", {}).get(k)
-                try:
-                    vals.add(format(float(v), ".6g"))
-                except (ValueError, TypeError):
-                    vals.add("?")
-            return len(vals)
-
-        distinct = {k: _n_distinct(k) for k in keys}
-        varied = sorted(
-            [k for k in keys if distinct[k] > 1],
-            key=lambda k: (-distinct[k], keys.index(k)),
-        )
-        shown = varied[:10] if varied else keys[:10]
-        hidden_static = [k for k in keys if distinct[k] <= 1 and k not in shown]
-        note = ("[hidden (never changed): " + ", ".join(hidden_static) + "]"
-                if hidden_static else "")
-        cols = [(k, k, ".3g", None) for k in shown]
-        return cols, note
-
-    def format_full_history_table(
-        self,
-        phase: str = "VIC_ONLY",
-        model_combination: str = "vic_routing",
-    ) -> str:
-        """Format history rounds as a compact table (combination-aware).
-
-        Columns per combination x phase:
-        - vic_routing:    VIC_ONLY -> 6 soil, ROUTING_ONLY -> vel/diff, JOINT -> all 8
-        - vic_cama_flood: VIC_ONLY -> 6 soil, CAMA_FLOOD_ONLY -> Hc/Hmin/Wc/Wmin,
-                          JOINT -> all 10
-        - swat:           SWATPLUS_HRU/JOINT -> SWAT params that varied across
-                          history (capped at 10 columns, most-varied first)
-
-        Long histories are windowed (baseline + best + recent, MAX_HISTORY_ROWS).
+        Includes params + key metrics so the LLM can see full trajectory.
         """
         if not self.history:
             return "(no history yet)"
 
         import re
-        phase_upper = phase.upper() if isinstance(phase, str) else str(phase)
-        combo = (model_combination or "vic_routing").lower()
+        from . import model_spec
+        phase = str(getattr(phase, "value", phase)).upper()
+        is_routing = phase == "ROUTING_ONLY"
+        is_joint = phase == "JOINT"
+        spec = model_spec.active()
+        # VIC + Lohmann keeps its hand-laid columns; every other model lists the
+        # parameters the phase may change, at the model's precision.
+        generic = None if spec.vic_lohmann else list(spec.active_keys(phase) or spec.keys)
+
+        # Header
+        identity_header = "R|phase|execution|upstream"
+        if generic is not None:
+            header = identity_header + "|" + "|".join(generic) + "|NSE|PBIAS|peak_r|lowflow|timing|note"
+        elif is_joint:
+            header = identity_header + "|binfilt|Ds|Dsmax|Ws|d2|d3|vel|diff|NSE|PBIAS|peak_r|lowflow|timing|note"
+        elif is_routing:
+            header = identity_header + "|vel|diff|NSE|PBIAS|peak_r|timing|note"
+        else:
+            header = identity_header + "|binfilt|Ds|Dsmax|Ws|d2|d3|NSE|PBIAS|peak_r|lowflow|note"
 
         def _f(v, fmt):
             """Safe float format, returns '?' for None/NaN."""
@@ -219,89 +105,65 @@ class WorkerMemory:
             except (ValueError, TypeError):
                 return "?"
 
-        # Column specs: (label, param key, fmt, default-when-missing)
-        soil_cols = [
-            ("binfilt", "binfilt", ".3f", None),
-            ("Ds", "Ds", ".4f", None),
-            ("Dsmax", "Dsmax", ".1f", None),
-            ("Ws", "Ws", ".2f", None),
-            ("d2", "soil_d2", ".2f", None),
-            ("d3", "soil_d3", ".2f", None),
-        ]
-        rout_cols = [
-            ("vel", "velocity", ".2f", 1.5),
-            ("diff", "diffusivity", ".0f", 800),
-        ]
-        cama_cols = [(k, k, ".2f", None) for k in ("Hc", "Hmin", "Wc", "Wmin")]
-        # Metric specs: (label, metric key, fmt)
-        m_base = [
-            ("NSE", "NSE", ".3f"),
-            ("PBIAS", "PBIAS", ".1f"),
-            ("peak_r", "peak_ratio", ".2f"),
-        ]
-        m_lowflow = ("lowflow", "lowflow_ratio", ".1f")
-        m_timing = ("timing", "peak_timing_bias_days", ".1f")
-
-        header_note = ""
-        if combo == "vic_cama_flood":
-            if phase_upper == "CAMA_FLOOD_ONLY":
-                param_cols = cama_cols
-                metric_cols = m_base + [m_timing]
-            elif phase_upper == "JOINT":
-                param_cols = soil_cols + cama_cols
-                metric_cols = m_base + [m_lowflow, m_timing]
-            else:  # VIC_ONLY
-                param_cols = soil_cols
-                metric_cols = m_base + [m_lowflow]
-        elif combo == "swat":
-            # Single-phase SWATPLUS_HRU (JOINT alias included).
-            param_cols, header_note = self._swat_varied_cols()
-            metric_cols = m_base + [m_lowflow]
-        elif combo == "wflow":
-            # Single-phase WFLOW_SBM (JOINT alias included).
-            param_cols, header_note = self._wflow_varied_cols()
-            metric_cols = m_base + [m_lowflow, m_timing]
-        else:  # vic_routing — legacy headers/rows preserved byte-identically
-            if phase_upper == "ROUTING_ONLY":
-                param_cols = rout_cols
-                metric_cols = m_base + [m_timing]
-            elif phase_upper == "JOINT":
-                param_cols = soil_cols + rout_cols
-                metric_cols = m_base + [m_lowflow, m_timing]
-            else:
-                param_cols = soil_cols
-                metric_cols = m_base + [m_lowflow]
-
-        header = "|".join(
-            ["R"] + [c[0] for c in param_cols] + [c[0] for c in metric_cols] + ["note"]
-        )
-
-        entries, window_note = self._windowed_history()
-
-        lines = [header]
-        if header_note:
-            lines.append(header_note)
-        if window_note:
-            lines.append(window_note)
-        for entry in entries:
+        lines = ["Accepted-state history. R is observation round; execution may be an earlier retained result. "
+                 "histU labels compare upstream backgrounds within this table only; ? means not supplied, not zero.", header]
+        upstream_labels = {}
+        for entry in self.history:
             rid = entry["round_id"]
             p = entry.get("params", {})
             m = entry["metrics"]
+            execution = entry.get("execution_identity") or {}
+            execution_label = (f"{execution['run_id']}:{execution['candidate_id']}"
+                               if 'run_id' in execution and 'candidate_id' in execution else '?')
+            upstream = entry.get('upstream_context_id')
+            if upstream and upstream not in upstream_labels:
+                upstream_labels[upstream] = f"histU{len(upstream_labels) + 1}"
+            identity = f"{rid}|{entry.get('phase', '?')}|{execution_label}|{upstream_labels.get(upstream, '?')}"
+
+            nse_s = _f(m.get("NSE"), ".3f")
+            pb_s = _f(m.get("PBIAS"), ".1f")
+            pr_s = _f(m.get("peak_ratio"), ".2f")
 
             # MC annotation
             analysis = entry.get("worker_analysis", "")
             note = ""
             if "MC(" in analysis:
                 m_mc = re.search(r'best=(\w+)', analysis)
-                note = m_mc.group(1) + "✓" if m_mc else "MC"
+                note = ("MC exact tie" if "exact_maximum_tie=" in analysis else
+                        "MC scores unavailable" if "all_scores_unavailable" in analysis else
+                        m_mc.group(1) + "✓" if m_mc else "MC")
             elif rid == 1:
                 note = "default"
 
-            parts = [str(rid)]
-            parts += [_f(p.get(key, default), fmt) for _, key, fmt, default in param_cols]
-            parts += [_f(m.get(key), fmt) for _, key, fmt in metric_cols]
-            parts.append(note)
-            lines.append("|".join(parts))
+            if generic is not None:
+                values = "|".join(_f(p.get(key), "." + str(spec.decimals[key]) + "f") for key in generic)
+                lines.append(f"{identity}|{values}|{nse_s}|{pb_s}|{pr_s}|{_f(m.get('lowflow_ratio'), '.1f')}|"
+                             f"{_f(m.get('peak_timing_bias_days'), '.1f')}|{note}")
+            elif is_routing or is_joint:
+                vel = _f(p.get("velocity"), ".2f")
+                diff = _f(p.get("diffusivity"), ".0f")
+                t_s = _f(m.get("peak_timing_bias_days"), ".1f")
+                if is_joint:
+                    soils = '|'.join(_f(p.get(key), '.3f') for key in
+                                     ('binfilt', 'Ds', 'Dsmax', 'Ws', 'soil_d2', 'soil_d3'))
+                    lines.append(f"{identity}|{soils}|{vel}|{diff}|{nse_s}|{pb_s}|{pr_s}|{_f(m.get('lowflow_ratio'), '.1f')}|{t_s}|{note}")
+                else:
+                    lines.append(f"{identity}|{vel}|{diff}|{nse_s}|{pb_s}|{pr_s}|{t_s}|{note}")
+            else:
+                lf_s = _f(m.get("lowflow_ratio"), ".1f")
+                lines.append(
+                    f"{identity}|{_f(p.get('binfilt'), '.3f')}|{_f(p.get('Ds'), '.3f')}|"
+                    f"{_f(p.get('Dsmax'), '.3f')}|{_f(p.get('Ws'), '.3f')}|"
+                    f"{_f(p.get('soil_d2'), '.3f')}|{_f(p.get('soil_d3'), '.3f')}|"
+                    f"{nse_s}|{pb_s}|{pr_s}|{lf_s}|{note}"
+                )
+        from .phase_mc_feedback import compact_mc_history
+        retained = self.recent
+        if exclude_latest_mc and retained:
+            retained = retained[:-1]
+        mc_history = compact_mc_history([entry.get("experiment_feedback") for entry in retained])
+        if mc_history:
+            lines.append("Recent MC attempts (including unselected candidates): " + mc_history)
         return "\n".join(lines)
 
     def to_checkpoint(self) -> Dict:
@@ -328,12 +190,10 @@ class WorkerMemory:
 # ---------------------------------------------------------------------------
 
 class WorkerAgent:
-    """LLM-driven worker agent for one sub-basin (cali5.2_LW).
+    """LLM-based parameter proposals and round reports for one sub-basin.
 
-    In agent mode: Worker LLM proposes DIRECT parameter values.
-    In escape mode: WorkerExecutor generates random perturbations (pure code).
-    On LLM failure: Falls back to WorkerExecutor lookup table.
-    """
+Execution enforces configured bounds and phase locks. Invalid or unavailable
+LLM replies follow the configured failure policy."""
 
     def __init__(
         self,
@@ -341,98 +201,57 @@ class WorkerAgent:
         subbasin_id: str,
         station_code: str,
         llm_client: Optional[LLMClient] = None,
-        is_outlet: bool = False,
-        neighbors_downstream: Optional[List[str]] = None,
         param_ranges: Optional[Dict[str, list]] = None,
         window_size: int = 5,
-        model_combination: Optional[str] = None,
-        topology_note: str = "",
-        n_basins: Optional[int] = None,
-        outlet_id: str = "",
+        static_input_protocol=None,
+        worker_evidence_mode="existing",
+        prompt_visibility_protocol=None,
+        context_delivery_protocol=None,
         **kwargs,
     ):
         self.agent_id = agent_id
         self.subbasin_id = subbasin_id
         self.station_code = station_code
         self.llm = llm_client
-        self.is_outlet = is_outlet
-        self.neighbors_downstream = neighbors_downstream or []
 
         self.ranges: Dict[str, Tuple[float, float]] = {}
         if param_ranges:
             for k, v in param_ranges.items():
                 self.ranges[k] = (float(v[0]), float(v[1]))
         else:
-            self.ranges = dict(DEFAULT_RANGES)
+            self.ranges = dict(default_ranges())
 
         self.memory = WorkerMemory(subbasin_id, station_code, window_size)
 
-        # Persistent storage + code executor (fallback / escape mode)
+        # Persistent per-station record of accepted rounds
         self.output_dir = "output"
         self.ledger = WorkerLedger(output_dir=self.output_dir, subbasin_id=subbasin_id)
-        self.executor = WorkerExecutor(param_ranges=self.ranges)
-        self._last_diagnosis: Optional[DiagnosisResult] = None
-        # SWAT joint runs: the batch node sets this to the accepted joint
-        # bundle's provenance for this station ({"round_id", "nse"}) each
-        # round, so the prompt anchors "trial A" on the bundle instead of
-        # the per-station ledger best. None (vic combos, resumed pre-bundle
-        # checkpoints) keeps the legacy ledger-based labels.
-        self._bundle_anchor: Optional[Dict[str, Any]] = None
+        self._last_diagnosis = None  # auxiliary record of the latest reported round
+        self.last_proposal_trace = None
+        self.last_call_id = None
+        self._trace_output_dir = None
+        self.process_trace_enabled = True
 
-        # Resolve the prompts directory for the active model combination.
-        prompts_dir = resolve_prompts_dir(model_combination)
-        self.model_combination = prompts_dir.name
+        from .execution_protocol import validate_worker_evidence_mode
+        self.worker_evidence_mode = validate_worker_evidence_mode(worker_evidence_mode)
+        self.current_attribution_evidence = None
+        self.prompt_visibility_protocol = validate_prompt_visibility_protocol(prompt_visibility_protocol)
+        self.context_delivery_protocol = validate_context_delivery_protocol(context_delivery_protocol)
+        self.configure_static_input(static_input_protocol)
 
-        # Load compact prompts (ZoneAgent style)
-        self.system_prompt = _load_text(prompts_dir / "worker_system.md")
-        self.propose_template = _load_text(prompts_dir / "worker_propose.md")
-
-        # Append parameter knowledge if available
-        param_knowledge_path = prompts_dir / "param_knowledge_worker.md"
-        if param_knowledge_path.exists():
-            self.system_prompt += "\n\n" + _load_text(param_knowledge_path)
-
-        # Substitute topology placeholders in the system prompt (same
-        # contract as LeaderAgent). str.replace is a no-op for files without
-        # the tokens; when no topology info was provided, tokens collapse to
-        # a generic pointer sentence.
-        generic = ("The basin set and routing topology for this run "
-                   "are given in the round context.")
-        for token, value in (
-            ("{{BASIN_TOPOLOGY}}", topology_note or generic),
-            ("{{N_BASINS}}", str(n_basins) if n_basins is not None else generic),
-            ("{{OUTLET_ID}}", outlet_id or generic),
-        ):
-            self.system_prompt = self.system_prompt.replace(token, value)
+    def configure_static_input(self, protocol=None):
+        """Use the same authored text for direct and MC requests."""
+        self.prompt_source = PromptSource(protocol)
+        self.static_input_protocol = dict(self.prompt_source.protocol)
+        self.system_prompt = render_context_system(self.prompt_source, "worker", self.prompt_visibility_protocol, self.context_delivery_protocol)
+        self.propose_template = self.prompt_source.get_text("context_worker_request")
+        self.static_prompt_metadata = self.prompt_source.provenance_metadata(
+            system=self.system_prompt, user_template=self.propose_template)
+        self.static_prompt_metadata.update(visibility_metadata(self.prompt_visibility_protocol))
 
     # ------------------------------------------------------------------
-    # NEW: LLM-driven parameter proposal (ZoneAgent style)
+    # LLM parameter proposal
     # ------------------------------------------------------------------
-
-    def build_propose_prompt(
-        self,
-        round_id: int,
-        current_center: Dict[str, float],
-        metrics: Dict[str, float],
-        phase: str = "joint",
-        leader_context: str = "",
-    ) -> Tuple[str, str]:
-        """Build the proposal prompt without calling the LLM.
-
-        Separates prompt construction from LLM invocation so that
-        LangGraph nodes can manage the call independently.
-
-        Returns:
-            (user_prompt, system_prompt)
-        """
-        prompt = self._build_iteration_prompt(
-            round_id=round_id,
-            current_center=current_center,
-            metrics=metrics,
-            phase=phase,
-            leader_context=leader_context,
-        )
-        return prompt, self.system_prompt
 
     def propose_params(
         self,
@@ -444,7 +263,6 @@ class WorkerAgent:
     ) -> Tuple[List[Dict[str, float]], str, Dict[str, int]]:
         """Use Worker LLM to propose direct parameter values.
 
-        ~2200 tokens per call: system(~550) + user(~1450) + output(~170).
         No step decay — LLM decides adjustment magnitude autonomously.
 
         Parameters
@@ -452,9 +270,9 @@ class WorkerAgent:
         round_id : int
             Current round number
         current_center : dict
-            Current best parameters (revert-to-best base)
+            Current accepted parameter center
         metrics : dict
-            Current round's hydrologic metrics
+            Supplied measured hydrologic metrics, with provenance in the prompt
         phase : str
             Calibration phase: "VIC_ONLY", "ROUTING_ONLY", "JOINT"
         leader_context : str
@@ -467,10 +285,14 @@ class WorkerAgent:
             reasoning: LLM's reasoning string
             token_usage: {"prompt": int, "completion": int, "total": int}
         """
-        _zero_tokens: Dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
+        from .process_trace import record_worker_proposal, snapshot
+        self.last_proposal_trace = None
+        self.last_call_id = None
+        trace = {"round_id": round_id, "phase": phase, "branch": "llm_proposal",
+                 "current_center": snapshot(current_center),
+                 "leader_context_received": leader_context, "call_id": None}
         if self.llm is None:
-            logger.warning("Worker %s has no LLM, falling back to executor", self.subbasin_id)
-            return self._fallback_execute(current_center, phase), "no LLM available", _zero_tokens
+            return self._recover_proposal(trace, current_center, phase, round_id, 'no_llm_available')
 
         # Build prompt
         prompt = self._build_iteration_prompt(
@@ -482,72 +304,69 @@ class WorkerAgent:
         )
 
         try:
+            # Metadata is consumed by the recorder only; never injected into prompts.
+            if hasattr(self.llm, "trace_metadata"):
+                self.llm.trace_metadata = {"role": "worker", "round_id": round_id,
+                                          "subbasin_id": self.subbasin_id, "phase": phase}
             # Single LLM call, no conversation history
             llm_resp = self.llm.chat(
                 messages=[{"role": "user", "content": prompt}],
                 system=self.system_prompt,
-                meta={
-                    "role": "worker",
-                    "subbasin": self.subbasin_id,
-                    "round": round_id,
-                    "phase": str(phase),
-                    "leader_context": bool(leader_context),
-                },
             )
 
             # Capture token usage from LLM response
-            token_usage = {
-                "prompt": llm_resp.prompt_tokens,
-                "completion": llm_resp.completion_tokens,
-                "total": llm_resp.total_tokens,
-            }
+            token_usage = call_usage(self, llm_resp)
+            trace['call_usage'] = getattr(self.llm, 'last_usage_summary', None)
 
+            trace["call_id"] = getattr(self.llm, "last_call_id", None)
+            trace["attempt_ids"] = list(getattr(self.llm, "last_attempt_ids", []))
             data = llm_resp.parsed
+            trace["parsed_before_worker_repair"] = snapshot(data)
             if data is None:
-                # Secondary repair: try to fix truncated numbers from Flash models
+                # Secondary repair: fix truncated numbers in the response
                 raw = llm_resp.content or ""
-                data = self._repair_flash_json(raw)
+                data = self._repair_truncated_json(raw)
                 if data is None:
                     logger.warning(
-                        "Worker %s LLM returned non-JSON: %s. Using executor fallback.",
+                        "Worker %s LLM returned non-JSON: %s. Applying configured failure policy.",
                         self.subbasin_id,
                         raw[:300],
                     )
-                    return self._fallback_execute(current_center, phase), "LLM non-JSON fallback", token_usage
+                    return self._recover_proposal(trace, current_center, phase, round_id,
+                                                  'unparsed_after_worker_repair')
                 logger.info("Worker %s JSON repaired successfully via secondary parser.", self.subbasin_id)
 
-            # Extract direct parameter values from LLM output
-            vic_changes = data.get("vic", {})
-            routing_changes = data.get("routing", {})
+            # Extract direct parameter values from LLM output. The reply groups are the
+            # model's own (for VIC: "vic" and "routing"); see the model file (prompts/models/).
+            from . import model_spec
+            groups = [data.get(name) or {} for name in model_spec.active().output_groups]
+            vic_changes = groups[0]
+            routing_changes = groups[1] if len(groups) > 1 else {}
             reasoning = data.get("reasoning", "LLM proposal")
+            trace["raw_parsed_proposal"] = snapshot(data)
+            trace["provided_evidence_refs"] = list(getattr(self, "experiment_evidence_refs", []))
+            trace["reasoning"] = reasoning
+            raw_merged = dict(current_center)
+            for changes in (vic_changes, routing_changes):
+                raw_merged.update({k: v for k, v in changes.items() if k in self.ranges})
+            trace["merged_before_clamp"] = snapshot(raw_merged)
 
             # Build full parameter dict: start from best, apply LLM changes
             candidate = dict(current_center)
             for param, value in vic_changes.items():
                 if param in self.ranges:
                     lo, hi = self.ranges[param]
-                    candidate[param] = clamp(float(value), lo, hi)
+                    candidate[param] = clamp(value, lo, hi)
             for param, value in routing_changes.items():
                 if param in self.ranges:
                     lo, hi = self.ranges[param]
-                    candidate[param] = clamp(float(value), lo, hi)
+                    candidate[param] = clamp(value, lo, hi)
 
+            trace["after_clamp_before_phase_locks"] = snapshot(candidate)
             # Enforce phase locks (enforce_phase_locks expects List[Dict])
-            try:
-                phase_arg = phase if isinstance(phase, CalibrationPhase) else CalibrationPhase(str(phase).upper())
-                locked_list = enforce_phase_locks(
-                    [candidate], phase_arg, current_center,
-                    model_combination=self.model_combination,
-                )
-            except (TypeError, ValueError):
-                # Validator without model_combination support, or unknown
-                # phase string: legacy combination-agnostic call.
-                locked_list = enforce_phase_locks([candidate], phase, current_center)
+            locked_list = enforce_phase_locks([candidate], phase, current_center)
             candidate = locked_list[0]
-
-            # Enforce hard constraints: soil_d3 > soil_d2
-            if candidate.get("soil_d3", 1.0) <= candidate.get("soil_d2", 0.3):
-                candidate["soil_d3"] = candidate["soil_d2"] + 0.01
+            trace["after_phase_locks_before_normalize"] = snapshot(candidate)
 
             # Normalize
             candidate = normalize_params(candidate, self.ranges)
@@ -561,11 +380,28 @@ class WorkerAgent:
                 reasoning[:100],
             )
 
+            record_worker_proposal(self, {**trace, "normalized_candidates": [candidate],
+                                         "fallback_reason": None})
             return [candidate], f"LLM: {reasoning}", token_usage
 
         except Exception as e:
-            logger.error("Worker %s LLM call failed: %s. Using executor fallback.", self.subbasin_id, e)
-            return self._fallback_execute(current_center, phase), f"LLM error fallback: {e}", _zero_tokens
+            logger.error("Worker %s LLM proposal unavailable (%s); applying declared policy.",
+                         self.subbasin_id, type(e).__name__)
+            return self._recover_proposal(trace, current_center, phase, round_id,
+                                          'failed_worker_proposal', error=e)
+
+    def _recover_proposal(self, trace, center, phase, round_id, reason, error=None):
+        from .process_trace import record_worker_proposal
+        recovery = record_recovery(self, reason, round_id=round_id, phase=phase, error=error)
+        candidates = self._fallback_execute(center, phase)
+        explanation = 'Hold fallback: the accepted center is repeated; no LLM proposal.'
+        record_worker_proposal(self, {**trace, 'call_id': getattr(self.llm, 'last_call_id', None),
+            'attempt_ids': list(getattr(self.llm, 'last_attempt_ids', [])),
+            'branch': 'neutral_fallback', 'fallback_reason': reason,
+            'failure_class': (recovery or {}).get('failure_class'),
+            'recovery': recovery, 'call_usage': getattr(self.llm, 'last_usage_summary', None),
+            'normalized_candidates': candidates, 'reasoning': explanation})
+        return candidates, explanation, call_usage(self)
 
     def _build_iteration_prompt(
         self,
@@ -575,143 +411,14 @@ class WorkerAgent:
         phase: str,
         leader_context: str = "",
     ) -> str:
-        """Build compact user prompt with full history table.
-
-        V3 design: full history table replaces sliding-window summary.
-        ~25 tokens/row × N rounds + fixed overhead ~200 tokens.
-        """
-        import math
-        phase_upper = phase.upper() if isinstance(phase, str) else str(phase)
-
-        def _safe(v, fmt=".4f"):
-            if v is None:
-                return "N/A"
-            try:
-                f = float(v)
-                if math.isnan(f) or math.isinf(f):
-                    return "N/A"
-                return format(f, fmt)
-            except (ValueError, TypeError):
-                return "N/A"
-
-        # ── Diagnosis block (~60 tokens) ──
-        diagnosis = self._last_diagnosis
-        best_record = self.ledger.get_best_params()
-        # Trial-A provenance: with a joint bundle anchor, the center is the
-        # accepted bundle's params (centers only move on whole-bundle
-        # acceptance), so trial A is the BUNDLE round; the ledger best may
-        # be a locally-better round whose bundle was rejected watershed-wide.
-        anchor = getattr(self, "_bundle_anchor", None)
-        if diagnosis:
-            if anchor is not None:
-                best_rid = anchor.get("round_id")
-            else:
-                best_rid = best_record.get("round_id") if best_record else None
-            last_rid = self.memory.history[-1]["round_id"] if self.memory.history else None
-            a_label = f"trial A, round {best_rid}" if best_rid is not None else "trial A"
-            b_label = f"trial B, round {last_rid}" if last_rid is not None else "trial B"
-            # Responsibility label per model combination (SWAT+ has no
-            # land/routing split — routing is internal to the model).
-            if self.model_combination == "swat":
-                resp_label = "Model: SWAT+ (integrated land+channel)"
-            elif self.model_combination == "wflow":
-                resp_label = "Model: wflow_sbm (integrated land+channel)"
-            elif self.model_combination == "vic_cama_flood":
-                resp_label = (
-                    f"VIC={diagnosis.vic_responsibility:.0%} "
-                    f"CaMa={diagnosis.routing_responsibility:.0%}"
-                )
-            else:
-                resp_label = (
-                    f"VIC={diagnosis.vic_responsibility:.0%} "
-                    f"Rout={diagnosis.routing_responsibility:.0%}"
-                )
-            if anchor is not None:
-                center_line = f"Current center params = accepted joint bundle ({a_label}). "
-            else:
-                center_line = f"Current center params = historical best ({a_label}). "
-            diag_block = (
-                center_line
-                + f"The diagnosis below describes the most recent trial ({b_label}), which may differ from A.\n"
-                "Use B to avoid repeating B's mistake; do not treat B's diagnosis as describing A.\n"
-                f"Issue: {diagnosis.primary_issue} ({diagnosis.severity}), {resp_label}\n"
-                f"{diagnosis.reasoning[:120]}"
-            )
-            if (anchor is not None and best_record
-                    and best_record.get("round_id") != anchor.get("round_id")):
-                diag_block += (
-                    f"\nNote: your per-station ledger best (round "
-                    f"{best_record.get('round_id')}, NSE "
-                    f"{_safe(best_record.get('nse'))}) is local-diagnostic-only: "
-                    "its joint bundle was not accepted watershed-wide, and it "
-                    "is NOT the current center."
-                )
-        else:
-            diag_block = "First round — no diagnosis."
-
-        # ── Full history table (~25 tokens/row) ──
-        history_table = self.memory.format_full_history_table(
-            phase=phase_upper, model_combination=self.model_combination,
-        )
-
-        # ── Best NSE (the bundle's per-station NSE when anchored) ──
-        anchor_nse = anchor.get("nse") if anchor is not None else None
-        if anchor_nse is not None:
-            best_nse = anchor_nse
-        else:
-            best_nse = best_record.get("nse", 0.0) if best_record else 0.0
-        best_nse_str = f"{best_nse:.4f}" if isinstance(best_nse, (int, float)) else "0.0000"
-
-        # ── Leader guidance ──
-        leader_block = ""
-        if leader_context:
-            leader_block = f"\nLEADER: {leader_context}"
-
-        # ── Exploration reference (injected every round) ──
-        explore_block = ""
-        if hasattr(self, '_exploration_summary') and self._exploration_summary:
-            explore_block = f"\nEXPLORATION INSIGHT:\n{self._exploration_summary}"
-
-        # ── Bounds ──
-        if phase_upper == "VIC_ONLY":
-            bounds = {k: list(v) for k, v in self.ranges.items() if k in SOIL_PARAM_KEYS}
-            frozen_note = "Frozen: velocity, diffusivity"
-        elif phase_upper == "ROUTING_ONLY":
-            bounds = {k: list(v) for k, v in self.ranges.items() if k in ROUTING_PARAM_KEYS}
-            frozen_note = "Frozen: binfilt, Ds, Dsmax, Ws, soil_d2, soil_d3"
-        else:
-            bounds = {k: list(v) for k, v in self.ranges.items()}
-            frozen_note = ""
-            # SWAT nested lock: an upstream sub-basin's calibrated params are
-            # frozen for the downstream levels. Signal it in the propose prompt
-            # so the worker keeps changes to its own HRUs. SWAT path only —
-            # the VIC phase branches above are unchanged.
-            if getattr(self, "model_combination", "") in ("swat", "wflow") and self.neighbors_downstream:
-                _own = "HRUs" if self.model_combination == "swat" else "grid cells"
-                frozen_note = (
-                    "NESTED LOCK: your calibrated parameters will be FROZEN for "
-                    "downstream sub-basins " + ", ".join(self.neighbors_downstream) +
-                    "; propose ONLY for your own " + _own + "."
-                )
-
-        return self.propose_template.format(
-            subbasin_id=self.subbasin_id,
-            station_code=self.station_code,
-            phase=phase_upper,
-            best_nse=best_nse_str,
-            diagnosis_block=diag_block,
-            history_table=history_table,
-            leader_block=leader_block,
-            explore_block=explore_block,
-            bounds=json.dumps(bounds),
-            frozen_note=frozen_note,
-        )
+        """Build a user prompt from the configured projection and measured history."""
+        return build_worker_prompt(self, round_id, current_center, metrics, phase, leader_context)
 
     @staticmethod
-    def _repair_flash_json(raw: str) -> Optional[Dict[str, Any]]:
-        """Secondary JSON repair for Gemini Flash truncated outputs.
+    def _repair_truncated_json(raw: str) -> Optional[Dict[str, Any]]:
+        """Secondary JSON repair for truncated model outputs.
 
-        Flash models sometimes produce JSON with:
+        Handles JSON with:
         - Truncated decimal numbers: "Ds": 0.01. → "Ds": 0.01
         - Trailing dots on numbers: 8.0,. → 8.0
         - Missing closing braces
@@ -773,164 +480,75 @@ class WorkerAgent:
         current_center: Dict[str, float],
         phase: str,
     ) -> List[Dict[str, float]]:
-        """Fallback to WorkerExecutor when LLM fails.
-
-        Uses diagnosis-based heuristic to generate direction/magnitude,
-        then feeds to executor. No step decay in cali5.2_LW.
-        """
-        # Build a simple instruction from last diagnosis
-        instruction = {"param_adjustments": [], "current_center": current_center}
-        if self._last_diagnosis and self._last_diagnosis.recommendations:
-            for rec in self._last_diagnosis.recommendations[:3]:
-                instruction["param_adjustments"].append({
-                    "param": rec.get("param", "binfilt"),
-                    "direction": rec.get("direction", "hold"),
-                    "magnitude": rec.get("magnitude", "small"),
-                })
-
-        return self.executor.generate_candidates(
-            base_params=current_center,
-            leader_instruction=instruction,
-            phase=phase,
-        )
+        """When no usable proposal exists, keep the accepted center unchanged."""
+        return [dict(current_center)]
 
     # ------------------------------------------------------------------
-    # Kept: execute_instruction (for escape mode, backward compat)
+    # Round reports and records
     # ------------------------------------------------------------------
 
-    def execute_instruction(
-        self,
-        leader_instruction: Dict[str, Any],
-        phase: str = "joint",
-        radius: Optional[Dict[str, float]] = None,
-        escape_mode: bool = False,
-        decay_factor: float = 1.0,
-    ) -> List[Dict[str, float]]:
-        """Execute Leader instruction via code (WorkerExecutor).
-
-        Used for:
-        - Escape mode (random perturbation, LLM skipped)
-        - Backward compatibility
-        """
-        best_record = self.ledger.get_best_params()
-        if best_record and best_record.get("params"):
-            base_params = dict(best_record["params"])
-        else:
-            base_params = leader_instruction.get("current_center", {})
-            if not base_params:
-                base_params = {
-                    k: (lo + hi) / 2 for k, (lo, hi) in self.ranges.items()
-                }
-
-        return self.executor.generate_candidates(
-            base_params=base_params,
-            leader_instruction=leader_instruction,
-            phase=phase,
-            radius=radius,
-            escape_mode=escape_mode,
-            decay_factor=decay_factor,
-        )
-
-    # ------------------------------------------------------------------
-    # Kept: report_diagnostics, record_round, set_output_dir
-    # ------------------------------------------------------------------
-
-    def report_diagnostics(
+    def report_round(
         self,
         metrics: Dict[str, Any],
         prev_metrics: Optional[Dict[str, Any]] = None,
         context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Run local diagnostics and generate report for Leader.
+        """Measured facts about this round's accepted state, for the Leader review.
 
-        Diagnosis is pre-computed by code — also cached for Worker LLM prompt.
-        context may carry "current_params" (the candidate's parameter values,
-        forwarded to diagnose_round for evidence-gated rules such as perco).
+        Values only: metrics, the evaluation they belong to, the change in NSE from
+        the previous round and the best NSE observed so far.
         """
-        diagnosis = diagnose_round(metrics, prev_metrics, context)
-        self._last_diagnosis = diagnosis
-
-        ledger_summary = self.ledger.summary()
-        best_record = self.ledger.get_best_params()
-
-        diag_dict = {
-            "primary_issue": diagnosis.primary_issue,
-            "severity": diagnosis.severity,
-            "severity_score": diagnosis.severity_score,
-            "upstream_responsibility": diagnosis.upstream_responsibility,
-            "reasoning": diagnosis.reasoning,
-            "improvement_trend": diagnosis.improvement_trend,
-            "recommendations": diagnosis.recommendations,
+        context = context or {}
+        self._last_simulation_ok = context.get("simulation_ok")
+        # The evaluated record these metrics describe.
+        self._latest_evaluation_record = {
+            "round_id": context.get("round_id"),
+            "params": deepcopy(context.get("evaluated_params")),
+            "metrics": deepcopy(metrics), "ok": self._last_simulation_ok,
         }
-        # VIC/routing error split applies to VIC combinations only; SWAT+ is an
-        # integrated model (no land/routing split), so these are omitted for it.
-        if getattr(self, "model_combination", "") not in ("swat", "wflow"):
-            diag_dict["vic_responsibility"] = diagnosis.vic_responsibility
-            diag_dict["routing_responsibility"] = diagnosis.routing_responsibility
+        accepted_record = context.get('accepted_evaluation_record')
+        if isinstance(accepted_record, dict):
+            from .factual_context import leader_accepted_metric_record
+            actual = leader_accepted_metric_record(accepted_record, context.get('round_id'),
+                                                   context.get('evaluated_params'))
+            self._latest_evaluation_record.update({key: deepcopy(actual[key]) for key in (
+                'round_id', 'observed_round_id', 'evaluation_round_id', 'execution_identity',
+                'upstream_context_id', 'accepted_record_source', 'result_scope', 'provenance_status')
+                if key in actual})
+        self._latest_evaluation_record['phase'] = context.get('observed_phase')
+        self._latest_evaluation_record['observed_round_id'] = context.get('round_id')
+
+        best_record = self.ledger.get_best_params()
+        nse, previous = finite(metrics.get("NSE")), finite((prev_metrics or {}).get("NSE"))
+        # Auxiliary record (scripts/auxiliary): computed and archived in every run; the
+        # request builders show a part of it only when its component is switched on.
+        from .auxiliary import policy as aux_policy
+        diagnosis = aux_policy.diagnose(metrics, prev_metrics, context)  # never raises: failures become "unavailable"
+        self._last_diagnosis = diagnosis
+        stagnation_count = self.ledger.stagnation_count
+        auxiliary = {
+            "diagnosis": aux_policy.diagnosis_record(diagnosis),
+            "ledger_summary": {"stagnation_count": stagnation_count},
+            "stagnation_scope": {
+                "through_round_id": max(0, (context.get('round_id') or 1) - 1),
+                "criterion": aux_policy.STAGNATION_CRITERION,
+            },
+            "round_summary": {
+                "timing_status": aux_policy.timing_status(metrics),
+                "recession_status": aux_policy.recession_status(metrics.get("recession_k_ratio")),
+                "is_stagnant": stagnation_count >= 3,
+            },
+        }
         return {
+            "auxiliary": auxiliary,
             "subbasin_id": self.subbasin_id,
             "station_code": self.station_code,
-            "diagnosis": diag_dict,
-            "current_metrics": {
-                "NSE": metrics.get("NSE"),
-                "PBIAS": metrics.get("PBIAS"),
-                "peak_ratio": metrics.get("peak_ratio"),
-                "lowflow_ratio": metrics.get("lowflow_ratio"),
-                "peak_timing_bias_days": metrics.get("peak_timing_bias_days"),
-                "recession_k_ratio": metrics.get("recession_k_ratio"),
-                "baseflow_index_bias_pct": metrics.get("baseflow_index_bias_pct"),
-                "KGE": metrics.get("KGE"),
-            },
-            "ledger_summary": ledger_summary,
+            "current_metrics": {k: metrics.get(k) for k in METRIC_KEYS + (
+                "diagnostic_status", "evaluation_start", "evaluation_end", "n_scored_days")},
+            "evaluation_record": deepcopy(self._latest_evaluation_record),
             "best_params": best_record.get("params") if best_record else None,
             "best_nse": best_record.get("nse") if best_record else None,
-            "round_summary": self._build_round_summary(metrics, prev_metrics, diagnosis, ledger_summary),
-        }
-
-    def _build_round_summary(
-        self,
-        metrics: Dict[str, Any],
-        prev_metrics: Optional[Dict[str, Any]],
-        diagnosis,
-        ledger_summary: Dict,
-    ) -> Dict[str, Any]:
-        """Build concise round summary for Leader quick overview."""
-        import math
-        def _to_float(v, default=-999):
-            if v is None:
-                return default
-            try:
-                f = float(v)
-                return default if math.isnan(f) or math.isinf(f) else f
-            except (ValueError, TypeError):
-                return default
-
-        nse = _to_float(metrics.get("NSE"))
-        prev_nse = _to_float(prev_metrics.get("NSE")) if prev_metrics else None
-        if prev_nse is not None and nse != -999 and prev_nse != -999:
-            nse_delta = round(nse - prev_nse, 4)
-        else:
-            nse_delta = None
-
-        ptb = _to_float(metrics.get("peak_timing_bias_days"), None)
-        if ptb is not None:
-            timing_status = "early" if ptb < -2 else ("late" if ptb > 2 else "ok")
-        else:
-            timing_status = "unknown"
-
-        rk = _to_float(metrics.get("recession_k_ratio"), None)
-        if rk is not None:
-            recession_status = "too_fast" if rk > 1.2 else ("too_slow" if rk < 0.8 else "ok")
-        else:
-            recession_status = "unknown"
-
-        return {
-            "nse": round(nse, 4) if nse not in (-999, None) else None,
-            "nse_delta": nse_delta,
-            "primary_issue": diagnosis.primary_issue if diagnosis else "none",
-            "timing_status": timing_status,
-            "recession_status": recession_status,
-            "is_stagnant": ledger_summary.get("stagnation_count", 0) >= 3,
+            "nse_delta": round(nse - previous, 4) if nse is not None and previous is not None else None,
         }
 
     def record_round(
@@ -942,7 +560,7 @@ class WorkerAgent:
         leader_guidance: Optional[Dict] = None,
         analysis: str = "",
         phase: str = "joint",
-        escape_label: str = "",
+        ok: bool = True,
     ):
         """Record this round's results in worker memory + ledger."""
         self.memory.add_round(
@@ -953,10 +571,16 @@ class WorkerAgent:
             leader_guidance=leader_guidance,
             worker_analysis=analysis,
         )
-
-        diagnosis_summary = ""
-        if self._last_diagnosis:
-            diagnosis_summary = self._last_diagnosis.summary
+        # The round report describes this round's accepted measured state, not
+        # necessarily the proposal selected before acceptance. Keep native IDs.
+        entry = self.memory.history[-1]
+        entry['phase'] = str(getattr(phase, 'value', phase)).upper()
+        evaluated = getattr(self, '_latest_evaluation_record', {}) or {}
+        if evaluated.get('observed_round_id', evaluated.get('round_id')) == round_id:
+            for key in ('execution_identity', 'upstream_context_id', 'evaluation_round_id',
+                        'accepted_record_source', 'result_scope', 'provenance_status'):
+                if key in evaluated:
+                    entry[key] = deepcopy(evaluated[key])
 
         leader_guidance_str = ""
         if leader_guidance:
@@ -968,11 +592,10 @@ class WorkerAgent:
                 phase=phase,
                 params=best_params,
                 metrics=metrics,
-                diagnosis_summary=diagnosis_summary,
                 reasoning=analysis,
-                selected_action="",
                 leader_guidance=leader_guidance_str,
-                escape_label=escape_label,
+                status="success" if ok else "failed",
+                error=None if ok else "model_or_evaluation_failed",
             )
         except Exception as e:
             logger.warning("Worker %s ledger append failed: %s", self.subbasin_id, e)
@@ -980,4 +603,5 @@ class WorkerAgent:
     def set_output_dir(self, output_dir: str):
         """Set output directory (called by orchestrator)."""
         self.output_dir = output_dir
+        self._trace_output_dir = output_dir
         self.ledger = WorkerLedger(output_dir=output_dir, subbasin_id=self.subbasin_id)

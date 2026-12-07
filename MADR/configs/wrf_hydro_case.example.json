@@ -1,0 +1,120 @@
+{
+  "_comment": "Case file of scripts/models/wrfhydro_command.py. The id lists are shortened here; they list every reach, land cell, routing cell and groundwater bucket that drains to the gauge.",
+  "calib_template_dir": "/path/to/neversink/calib",
+  "forcing_dir": "/path/to/neversink/forcing",
+  "restart_lsm": "RESTART.2019100100_DOMAIN1",
+  "restart_hydro": "HYDRO_RST.2019-10-01_00:00_DOMAIN1",
+  "scratch_dir": "/path/to/scratch",
+  "mpirun_exe": "mpirun",
+  "nproc": 1,
+  "stations": {
+    "01435000": {
+      "feature_id": 1000,
+      "extra_feature_ids": [],
+      "reach_ids": [
+        1000,
+        2000
+      ],
+      "cell_ids": [
+        0,
+        1
+      ],
+      "fine_cell_ids": [
+        0,
+        1
+      ],
+      "bucket_ids": [
+        0
+      ],
+      "downstream": []
+    },
+    "01434498": {
+      "feature_id": 1001,
+      "extra_feature_ids": [],
+      "reach_ids": [
+        1001,
+        2001
+      ],
+      "cell_ids": [
+        10,
+        11
+      ],
+      "fine_cell_ids": [
+        100,
+        101
+      ],
+      "bucket_ids": [
+        1
+      ],
+      "downstream": [
+        "01435000"
+      ]
+    },
+    "01434017": {
+      "feature_id": 1002,
+      "extra_feature_ids": [],
+      "reach_ids": [
+        1002,
+        2002
+      ],
+      "cell_ids": [
+        20,
+        21
+      ],
+      "fine_cell_ids": [
+        200,
+        201
+      ],
+      "bucket_ids": [
+        2
+      ],
+      "downstream": [
+        "01435000"
+      ]
+    },
+    "0143400680": {
+      "feature_id": 1003,
+      "extra_feature_ids": [],
+      "reach_ids": [
+        1003,
+        2003
+      ],
+      "cell_ids": [
+        30,
+        31
+      ],
+      "fine_cell_ids": [
+        300,
+        301
+      ],
+      "bucket_ids": [
+        3
+      ],
+      "downstream": [
+        "01434017"
+      ]
+    },
+    "01434025": {
+      "feature_id": 1004,
+      "extra_feature_ids": [],
+      "reach_ids": [
+        1004,
+        2004
+      ],
+      "cell_ids": [
+        40,
+        41
+      ],
+      "fine_cell_ids": [
+        400,
+        401
+      ],
+      "bucket_ids": [
+        4
+      ],
+      "downstream": [
+        "01434498"
+      ]
+    }
+  }
+}

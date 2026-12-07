@@ -1,0 +1,39 @@
+{
+  "schema": "madr-ablation-spec-v2",
+  "id": "I6",
+  "title": "MADR with parameter mechanisms only",
+  "category": "Information",
+  "method": "MADR",
+  "runnable": true,
+  "baseline_reference": "../../MADR/configs/MADR_90round.json",
+  "intervention": "Remove from the Leader's knowledge the order of calibration priorities and the hypotheses that name parameters to test for a metric. Keep what each parameter does, for both roles.",
+  "preserve_and_boundaries": "The Worker's knowledge has no such content and is unchanged. Keep the physical description of every parameter, metric definitions, the network-assessment guidance, parameter names and bounds, executable constraints, role tasks and output contracts. The metric definitions are the same text that I4 supplies. This does not remove the model's pretrained knowledge.",
+  "shared_execution": "Shared hydrological executor, evaluation period, legal ranges and precision, phase locks except where explicitly ablated, same-background acceptance, center-reference reuse, retry/fallback policy, final confirmation and measured usage accounting remain active.",
+  "default_budget_mode": "matched_reference",
+  "exploration_policy": "compatible_authenticated_50_evaluation_bundle_allowed",
+  "budget": {
+    "scope": "per_subbasin",
+    "initial_exploration": 50,
+    "main_loop_rounds": 90,
+    "single_candidate_rounds": 75,
+    "multi_candidate_rounds": 15,
+    "candidates_per_mc_round": 3,
+    "main_loop_evaluations": 120,
+    "base_total_evaluations": 170,
+    "phase_rounds": [
+      50,
+      30,
+      10
+    ],
+    "phase_mc_rounds": [
+      10,
+      5,
+      0
+    ],
+    "additional_center_rechecks": "reported_separately",
+    "fixed_flux_preparation": "reported_separately"
+  },
+  "activation": "Explicit ablations/run_ablation.py only; ordinary entry points remain unchanged.",
+  "implementation_id": "B4_parameter_mechanisms_only",
+  "protocol_version": "madr-ablation-v1"
+}

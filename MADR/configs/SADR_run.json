@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "settings_file": "settings.json",
+  "team_config": "SADR_90round.json",
+  "run_name": "SADR_90round",
+  "api_profile": "anthropic_cached",
+  "exploration": {
+    "mode": "fresh"
+  }
+}

@@ -1,12 +1,12 @@
-# macOS
+__pycache__/
+*.py[cod]
+.venv/
 .DS_Store
 ._*
+.env
+*.key
+outputs/
+runs/
+*.log
 
-# Python
-__pycache__/
-*.pyc
-*.pyo
-
-# Output
 *.db
-/output/

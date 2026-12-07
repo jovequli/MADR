@@ -41,16 +41,16 @@ make
 ```
 
 Tested with gfortran on macOS (Apple silicon) and Ubuntu Linux. The build produces the
-executable `rout`. Set its absolute path as `rout_exe` in the MADR team configuration
-(see `configs/`).
+executable `rout`. Set its absolute path as `rout_exe` for each station in the input binding
+(see `MADR/configs/input_binding.example.json`).
 
 ## Inputs
 
 The program reads a control file pointing to the flow direction grid (`direc`), wave
 velocity (`veloc`), diffusivity (`diff`), fraction (`frac`), basin mask (`xmask`), station
 file, and unit hydrograph (`UH`) inputs. Model-ready input sets for the five Huai River
-sub-basins are provided in the `inputs/` archive of the accompanying Zenodo dataset
-(https://doi.org/10.5281/zenodo.20622937).
+sub-basins are provided in the `input/` folder (`input.zip`) of the companion Zenodo dataset
+(https://doi.org/10.5281/zenodo.24047339).
 
 ## References
 

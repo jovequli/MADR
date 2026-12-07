@@ -1,67 +1,21 @@
 #!/usr/bin/env python3
-"""Unified LLM client for agent team calibration.
+"""Provider-specific clients with common structured-response handling.
 
-Supports multiple backends through OpenAI-compatible API format:
-- Anthropic Claude (via native SDK)
-- OpenAI / Codex
-- Google Gemini (via google-genai SDK)
-- Kimi (Moonshot) — OpenAI-compatible
-- Qwen (DashScope) — OpenAI-compatible
-- MiniMax — OpenAI-compatible
-
-All backends expose the same interface: chat() -> structured JSON.
-"""
+Uses native Anthropic and Google SDKs and OpenAI-compatible interfaces where
+configured, and the isolated local CLI transports in llm_cli (claude_cli,
+codex_cli). Responses and provider-reported usage retain their original audit identity."""
 
 from __future__ import annotations
 
-import datetime as _dt
 import json
+import copy
 import logging
 import os
-import threading
 import time
-import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Verbatim LLM call logging (write-before-parse)
-# ---------------------------------------------------------------------------
-# Every request/response that passes through LLMClient.chat() is appended as
-# one JSON line to the file named by the MADR_LLM_LOG environment variable
-# (set by run_langgraph at startup to <output_root>/llm_calls.jsonl).
-#
-# Design rules:
-#   * The raw response text is persisted BEFORE any JSON parsing is attempted,
-#     so parse failures can never lose evidence.
-#   * Logging is strictly additive and never raises: any logging failure is
-#     swallowed (with a logger warning) so it cannot affect the run.
-#   * Append-only JSONL: crash-safe (at worst one truncated final line),
-#     greppable, and no SQLite/WAL hazards.
-
-_LLM_LOG_ENV = "MADR_LLM_LOG"
-_llm_log_lock = threading.Lock()
-
-
-def _append_llm_log(record: Dict[str, Any]) -> None:
-    """Append one record to the verbatim call log. Never raises."""
-    path = os.environ.get(_LLM_LOG_ENV, "").strip()
-    if not path:
-        return
-    try:
-        line = json.dumps(record, ensure_ascii=False, default=str)
-        with _llm_log_lock:
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-                f.flush()
-    except Exception:
-        logger.warning("Failed to append LLM call log (non-fatal)", exc_info=True)
-
-
-def _utc_now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat()
 
 # ---------------------------------------------------------------------------
 # Provider registry
@@ -70,21 +24,7 @@ def _utc_now_iso() -> str:
 PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
     "anthropic": {
         "api_key_env": "ANTHROPIC_API_KEY",
-        "base_url": "",  # uses native SDK
-    },
-    "claude_cli": {
-        # Invokes the local `claude` CLI binary instead of HTTP API.
-        # Auth handled by Claude Code's own credential store (no API key needed).
-        "api_key_env": "",
-        "base_url": "",
-        "binary": "claude",  # override via config.base_url if non-standard path
-    },
-    "codex_cli": {
-        # Invokes the local `codex exec` CLI instead of the OpenAI HTTP API.
-        # Auth handled by Codex's own credential store (no API key needed).
-        "api_key_env": "",
-        "base_url": "",
-        "binary": "codex",  # override via config.base_url if non-standard path
+        "base_url": "https://api.anthropic.com",  # explicit: ignore endpoint env overrides
     },
     "openai": {
         "api_key_env": "OPENAI_API_KEY",
@@ -92,7 +32,7 @@ PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
     },
     "gemini": {
         "api_key_env": "GEMINI_API_KEY",
-        "base_url": "",  # uses native SDK
+        "base_url": "https://generativelanguage.googleapis.com",  # Gemini Developer API
     },
     "kimi": {
         "api_key_env": "KIMI_API_KEY",
@@ -111,11 +51,17 @@ PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
         "api_key_env": "DEEPSEEK_API_KEY",
         "base_url": "https://api.deepseek.com/v1",
     },
+    # Local CLI transports: the CLI's own login authenticates; no API key is read.
+    "claude_cli": {"api_key_env": "", "base_url": ""},
+    "codex_cli": {"api_key_env": "", "base_url": ""},
 }
+
+CLI_PROVIDERS = ("claude_cli", "codex_cli")
 
 # Model -> provider mapping (common models)
 MODEL_PROVIDER_MAP: Dict[str, str] = {
     # Anthropic
+    "claude-sonnet-5-5": "anthropic",
     "claude-opus-4-6": "anthropic",
     "claude-sonnet-4-6": "anthropic",
     "claude-haiku-4-5-20251001": "anthropic",
@@ -128,6 +74,7 @@ MODEL_PROVIDER_MAP: Dict[str, str] = {
     "gpt-5.1-codex-max": "openai",
     "gpt-5.1-codex-mini": "openai",
     # Gemini
+    "gemini-3.8-flash": "gemini",
     "gemini-3-pro-preview": "gemini",
     "gemini-3-flash-preview": "gemini",
     "gemini-2.5-pro": "gemini",
@@ -145,6 +92,8 @@ MODEL_PROVIDER_MAP: Dict[str, str] = {
     # MiniMax
     "MiniMax-M2.5": "minimax",
     # DeepSeek
+    "deepseek-flash": "deepseek",
+    "deepseek-pro": "deepseek",
     "deepseek-v4-pro": "deepseek",
     "deepseek-v4-flash": "deepseek",
     "deepseek-chat": "deepseek",
@@ -175,6 +124,12 @@ def infer_provider(model: str) -> str:
                      f"Specify provider explicitly or add to MODEL_PROVIDER_MAP.")
 
 
+def normalize_response_optional_nulls(data, role, context=None):
+    """Entry point for runtime-metadata normalization."""
+    from .output_contract import normalize_runtime_metadata
+    return normalize_runtime_metadata(data, role, context)
+
+
 # ---------------------------------------------------------------------------
 # Response dataclass
 # ---------------------------------------------------------------------------
@@ -192,6 +147,8 @@ class LLMResponse:
     duration_sec: float = 0.0
     finish_reason: str = ""
     raw_response: Any = None            # original SDK response object
+    reasoning_content: Optional[str] = None  # provider-returned channel; never parsed as final JSON
+    normalization_audit: Optional[Dict[str, Any]] = None  # audited runtime metadata and optional-null normalization
 
 
 # ---------------------------------------------------------------------------
@@ -211,8 +168,18 @@ class LLMClientConfig:
     timeout_sec: float = 120.0
     max_retries: int = 3
     retry_delay_sec: float = 2.0
+    failure_mode: str = "fallback"   # stop / hold_center: exact attempt cap, strict JSON/schema validation
     json_mode: bool = True              # request structured JSON output
     extra_params: Dict[str, Any] = field(default_factory=dict)
+    static_input_protocol: Optional[Dict[str, str]] = None
+
+
+class LLMCallExhausted(RuntimeError):
+    """No usable response within the exact attempt cap; usage remains auditable."""
+    def __init__(self, attempts, error_type, failure_class, usage_summary):
+        super().__init__(f"LLM call failed after {attempts} attempts ({error_type})")
+        self.failure_class = failure_class
+        self.usage_summary = copy.deepcopy(usage_summary)
 
 
 class LLMClient:
@@ -220,24 +187,34 @@ class LLMClient:
 
     def __init__(self, config: LLMClientConfig):
         self.config = config
+        if config.failure_mode not in ('fallback', 'stop', 'hold_center'):
+            raise ValueError('Unknown LLM failure_mode')
+        self._strict_contract = config.failure_mode in ('stop', 'hold_center')
+        from .execution_protocol import validate_static_input_protocol
+        config.static_input_protocol = validate_static_input_protocol(config.static_input_protocol)
+        if type(config.max_retries) is not int or config.max_retries < 1:
+            raise ValueError("max_retries is the positive total framework attempt cap")
         if not config.provider:
             config.provider = infer_provider(config.model)
         self.provider = config.provider
+        self._validate_provider_options()
 
-        # Resolve API key (CLI providers skip this — they use their own auth)
+        # Resolve API key (CLI transports authenticate through the CLI's own login)
         self._api_key = config.api_key
-        if self.provider not in {"claude_cli", "codex_cli"}:
-            if not self._api_key:
-                env_var = config.api_key_env or PROVIDER_DEFAULTS.get(
-                    self.provider, {}
-                ).get("api_key_env", "")
-                if env_var:
-                    self._api_key = os.environ.get(env_var, "")
-            if not self._api_key:
-                raise ValueError(
-                    f"No API key for provider '{self.provider}'. "
-                    f"Set env var or pass api_key directly."
-                )
+        if self.provider in CLI_PROVIDERS:
+            if config.api_key or config.api_key_env or config.base_url:
+                raise ValueError("CLI providers take no api_key, api_key_env or base_url")
+        elif not self._api_key:
+            env_var = config.api_key_env or PROVIDER_DEFAULTS.get(
+                self.provider, {}
+            ).get("api_key_env", "")
+            if env_var:
+                self._api_key = os.environ.get(env_var, "")
+        if not self._api_key and self.provider not in CLI_PROVIDERS:
+            raise ValueError(
+                f"No API key for provider '{self.provider}'. "
+                f"Set env var or pass api_key directly."
+            )
 
         # Resolve base URL
         self._base_url = config.base_url or PROVIDER_DEFAULTS.get(
@@ -249,164 +226,360 @@ class LLMClient:
         self._anthropic_client = None
         self._gemini_model = None
 
+    def _validate_provider_options(self):
+        """Provider controls must not silently disappear or override core request fields."""
+        options = self.config.extra_params
+        if not isinstance(options, dict):
+            raise ValueError("extra_params must be a dictionary")
+        if "prompt_cache_system" in options:
+            if self.provider != "anthropic" or type(options["prompt_cache_system"]) is not bool:
+                raise ValueError("prompt_cache_system must be a boolean for the anthropic provider only")
+        limit = options.get("retry_max_tokens", 16384)
+        if type(limit) is not int or limit < 1:
+            raise ValueError("retry_max_tokens must be a positive integer")
+        if "retry_max_tokens" in options and limit < self.config.max_tokens:
+            raise ValueError("retry_max_tokens must be at least max_tokens")
+        if self.provider in CLI_PROVIDERS:
+            from .llm_cli import CLI_OPTION_KEYS, validate_options
+            allowed = CLI_OPTION_KEYS | {"retry_max_tokens", "temperature_policy",
+                                         "process_trace_path", "process_trace_enabled"}
+            if set(options) - allowed:
+                raise ValueError("Unsupported CLI-provider extra_params key")
+            if options.get("temperature_policy", "omit") != "omit":
+                raise ValueError("CLI providers cannot set temperature; temperature_policy must be omit")
+            validate_options(self.provider, options)
+            return
+        if self.provider in ("anthropic", "gemini"):
+            allowed = {"retry_max_tokens", "temperature_policy", "process_trace_path", "process_trace_enabled"}
+            allowed |= ({"thinking", "output_config", "prompt_cache_system"}
+                        if self.provider == "anthropic" else {"thinking_config"})
+            if set(options) - allowed:
+                raise ValueError("Unsupported native-provider extra_params key")
+            if "temperature_policy" in options and options["temperature_policy"] != "omit":
+                raise ValueError("Native-provider temperature_policy must be omit")
+            if self.provider == "anthropic":
+                thinking = options.get("thinking")
+                output = options.get("output_config")
+                if thinking is not None:
+                    if (self.config.model != "claude-sonnet-5-5" or not isinstance(thinking, dict)
+                            or set(thinking) != {"type"} or thinking["type"] not in ("adaptive", "between_tools")):
+                        raise ValueError("Sonnet 5.5 thinking must be adaptive or between_tools with no additional fields")
+                    if output != {"effort": "high"}:
+                        raise ValueError("Sonnet 5.5 requests use output_config.effort = high")
+                if output is not None and output != {"effort": "high"}:
+                    raise ValueError("Sonnet 5.5 requests require output_config={effort: high}")
+            else:
+                thinking = options.get("thinking_config")
+                if thinking is not None and (self.config.model != "gemini-3.8-flash" or not isinstance(thinking, dict)
+                        or set(thinking) != {"thinking_level"} or thinking["thinking_level"] not in ("low", "medium")):
+                    raise ValueError("Gemini 3.8 Flash thinking_config must contain thinking_level low or medium")
+            return
+        if self.provider == "openai":
+            # Any endpoint that speaks the OpenAI Chat Completions format: no provider-specific fields.
+            allowed = {"retry_max_tokens", "temperature_policy", "process_trace_path", "process_trace_enabled"}
+            if set(options) - allowed:
+                raise ValueError("Unsupported OpenAI-format extra_params key")
+            if "temperature_policy" in options and options["temperature_policy"] != "omit":
+                raise ValueError("OpenAI-format temperature_policy, when supplied, must be omit")
+            return
+        if self.provider != "deepseek":
+            return
+        allowed = {"thinking", "reasoning_effort", "retry_max_tokens", "temperature_policy",
+                   "process_trace_path", "process_trace_enabled"}
+        if set(options) - allowed:
+            raise ValueError("Unsupported DeepSeek extra_params key")
+        if "temperature_policy" in options and options["temperature_policy"] != "omit":
+            raise ValueError("DeepSeek temperature_policy, when supplied, must be omit")
+        thinking = options.get("thinking")
+        if thinking is not None and (not isinstance(thinking, dict)
+                or set(thinking) != {"type"} or thinking["type"] not in ("enabled", "disabled")):
+            raise ValueError("DeepSeek thinking must contain type enabled or disabled")
+        effort = options.get("reasoning_effort")
+        if effort is not None and effort not in ("none", "low", "high", "max"):
+            raise ValueError("Unsupported DeepSeek reasoning_effort")
+        if thinking and ((thinking["type"] == "enabled" and effort == "none")
+                or (thinking["type"] == "disabled" and effort not in (None, "none"))):
+            raise ValueError("Conflicting DeepSeek thinking and reasoning_effort")
+
+    def _provider_request_options(self):
+        keys = {"deepseek": ("thinking", "reasoning_effort"),
+                "anthropic": ("thinking", "output_config"),
+                "gemini": ("thinking_config",)}.get(self.provider, ())
+        return {k: copy.deepcopy(self.config.extra_params[k]) for k in keys if k in self.config.extra_params}
+
+    def _thinking_explicitly_enabled(self):
+        options = self._provider_request_options()
+        return (options.get("thinking", {}).get("type") == "enabled"
+                or options.get("reasoning_effort") in ("low", "high", "max"))
+
+    def _temperature_omitted(self):
+        if self.provider in CLI_PROVIDERS:
+            return True
+        if self.provider in ("anthropic", "gemini", "openai"):
+            return self.config.extra_params.get("temperature_policy") == "omit"
+        return self.provider == "deepseek" and (
+            self.config.extra_params.get("temperature_policy") == "omit"
+            or self._thinking_explicitly_enabled())
+
+    def _connection_probe_tokens(self):
+        """Reserve the configured budget when a probe can produce thinking."""
+        if self.provider in ("anthropic", "gemini") or self.provider in CLI_PROVIDERS:
+            return self.config.max_tokens
+        if self.provider == "deepseek":
+            options = self._provider_request_options()
+            disabled = (options.get("thinking", {}).get("type") == "disabled"
+                        or options.get("reasoning_effort") == "none")
+            # Reserve a thinking-capable probe budget when controls are absent.
+            # Request fields remain omitted so the provider controls its defaults.
+            if self._thinking_explicitly_enabled() or (self.config.model == "deepseek-flash" and not disabled):
+                return self.config.max_tokens
+        return 64
+
+    def _request_controls(self, temperature, max_tokens):
+        controls = {"temperature": temperature, "max_tokens": max_tokens}
+        if self.provider in CLI_PROVIDERS:
+            from .llm_cli import ISOLATION_PROTOCOL
+            options = self.config.extra_params
+            codex = self.provider == "codex_cli"
+            controls.update(
+                temperature=None, temperature_requested=temperature,
+                temperature_status="omitted: not settable through the CLI",
+                transport="local_cli", isolation_protocol=ISOLATION_PROTOCOL,
+                effort=options.get("cli_effort", "medium" if codex else "high"),
+                auth=options.get("cli_auth", "subscription"), tools_sent=False if not codex else "two fixed CLI tools",
+                max_tokens_enforced=not codex,
+                system_transport="model_instructions_file" if codex else "system_prompt_file",
+                json_transport="prompt_and_local_validation",
+                retry_max_tokens=options.get("retry_max_tokens", 16384))
+            if codex:
+                controls["verbosity"] = options.get("cli_verbosity", "medium")
+            else:
+                from .llm_cli import config_mode
+                controls["config_dir_mode"] = config_mode(self.provider, options)
+        elif self.provider == "deepseek":
+            controls.update(self._provider_request_options())
+            controls["temperature_requested"] = temperature
+            controls["thinking_setting_source"] = ("explicit" if self._provider_request_options()
+                                                    else "provider_default_not_pinned")
+            if self.config.extra_params.get("temperature_policy") == "omit":
+                controls["temperature_policy"] = "omit"
+                controls["temperature"] = None
+                controls["temperature_status"] = "omitted: explicit experiment policy"
+            elif self._thinking_explicitly_enabled():
+                controls["temperature"] = None
+                controls["temperature_status"] = "omitted: unsupported in thinking mode"
+            controls["response_format"] = {"type": "json_object"} if self.config.json_mode else None
+            controls["retry_max_tokens"] = self.config.extra_params.get("retry_max_tokens", 16384)
+        elif self.provider in ("anthropic", "gemini"):
+            controls["temperature_requested"] = temperature
+            controls.update(self._provider_request_options())
+            controls["thinking_setting_source"] = ("explicit" if self._provider_request_options()
+                                                    else "provider_default_not_pinned")
+            controls["tools_sent"] = False
+            controls["retry_max_tokens"] = self.config.extra_params.get("retry_max_tokens", 16384)
+            if self._temperature_omitted():
+                controls["temperature"] = None
+                controls["temperature_policy"] = "omit"
+                controls["temperature_status"] = "omitted: explicit experiment policy"
+            controls["system_transport"] = ("system" if self.provider == "anthropic"
+                                            else "system_instruction")
+            if self.provider == "anthropic":
+                controls["prompt_cache_system"] = self.config.extra_params.get("prompt_cache_system", False)
+            controls["json_transport"] = ("prompt_and_local_validation" if self.provider == "anthropic"
+                                          else "application/json" if self.config.json_mode else None)
+        elif self.provider == "openai":
+            controls["temperature_requested"] = temperature
+            if self._temperature_omitted():
+                controls["temperature"] = None
+                controls["temperature_policy"] = "omit"
+                controls["temperature_status"] = "omitted: explicit experiment policy"
+            controls["response_format"] = {"type": "json_object"} if self.config.json_mode else None
+            controls["retry_max_tokens"] = self.config.extra_params.get("retry_max_tokens", 16384)
+        return controls
+
+    def _retry_token_limit(self, current_tokens):
+        return max(current_tokens, self.config.extra_params.get("retry_max_tokens", 16384))
+
     # ----- public API -----
 
-    def chat(
-        self,
-        messages: List[Dict[str, str]],
-        system: str = "",
-        json_schema: Optional[Dict] = None,
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None,
-        meta: Optional[Dict[str, Any]] = None,
-    ) -> LLMResponse:
-        """Send a chat request and return structured response.
+    _emits_attempt_events = True
 
-        Args:
-            messages: List of {"role": "user"|"assistant", "content": "..."}
-            system: System prompt (handled differently per provider)
-            json_schema: Optional JSON schema for structured output validation
-            temperature: Override default temperature
-            max_tokens: Override default max_tokens
-            meta: Optional caller identity for the verbatim call log, e.g.
-                {"role": "worker", "subbasin": "bengbu", "round": 5,
-                 "phase": "VIC_ONLY"}. Purely observational — has no effect
-                on the request itself.
+    @property
+    def _prefer_last_json(self):
+        # Without a forced JSON response format the answer may follow other text.
+        return self.provider == "anthropic" or self.provider in CLI_PROVIDERS
 
-        Returns:
-            LLMResponse with content, parsed JSON, and usage stats
+    def chat(self, messages, system="", json_schema=None, temperature=None, max_tokens=None):
+        """API calls with per-backend-invocation evidence.
+
+        Strict API runs disable SDK retries and enforce one shared attempt cap.
         """
+        from .process_trace import call_context, emit_attempt, new_id, response_evidence
+        from .llm_failure_policy import reported_usage_totals
         temp = temperature if temperature is not None else self.config.temperature
         tokens = max_tokens if max_tokens is not None else self.config.max_tokens
+        context = call_context(self)
+        self.last_attempt_ids = []
+        self.last_failure_class = None
+        self.last_usage_summary = {'known_usage': {'prompt': 0, 'completion': 0, 'total': 0},
+            'unknown_usage_attempts': 0, 'observed_attempts': 0, 'usage_complete': True,
+            'scope': 'sum of provider-reported usage across all attempts; unknown is not zero'}
+        failure_stages = []
+        transport_sequence = 0
+        latest_attempt_id = None
+        response_received = False
+        attempt_messages = copy.deepcopy(messages)
 
-        # --- verbatim call log context (write-before-parse) ---
-        call_id = uuid.uuid4().hex[:12]
-        _request_snapshot = {"system": system, "messages": messages}
-
-        def _log_response(resp_obj: "LLMResponse", event: str,
-                          attempt_no: int, max_toks: int) -> None:
-            _append_llm_log({
-                "event": event,
-                "call_id": call_id,
-                "attempt": attempt_no,
-                "ts": _utc_now_iso(),
-                "provider": resp_obj.provider or self.provider,
-                "model": resp_obj.model or self.config.model,
-                "temperature": temp,
-                "max_tokens": max_toks,
-                "meta": meta or {},
-                "request": _request_snapshot,
-                "response_text": resp_obj.content,
-                "finish_reason": resp_obj.finish_reason,
-                "usage": {
-                    "prompt": resp_obj.prompt_tokens,
-                    "completion": resp_obj.completion_tokens,
-                    "total": resp_obj.total_tokens,
-                },
-                "duration_sec": resp_obj.duration_sec,
-            })
+        def invoke(outer_attempt, max_toks, reason):
+            nonlocal transport_sequence, latest_attempt_id, response_received
+            transport_sequence += 1
+            latest_attempt_id = new_id()
+            self.last_attempt_ids.append(latest_attempt_id)
+            self.last_usage_summary['observed_attempts'] += 1
+            response_received = False
+            identity = {"attempt_id": latest_attempt_id, "outer_attempt": outer_attempt,
+                        "transport_attempt": transport_sequence, "invocation_reason": reason,
+                        "provider": self.provider, "model_requested": self.config.model,
+                        "record_scope": ("one API invocation; SDK retries disabled" if self._strict_contract
+                                         else "framework backend invocation; SDK internal retries not enumerated")}
+            emit_attempt(context, "attempt_request", **identity,
+                         request={"system": system, "messages": attempt_messages},
+                         controls=self._request_controls(temp, max_toks))
+            started = time.monotonic()
+            try:
+                sdk_hint = PROVIDER_DEFAULTS.get(self.provider, {}).get("sdk", "")
+                if self.provider in CLI_PROVIDERS:
+                    response = self._call_cli(attempt_messages, system, max_toks)
+                elif self.provider == "anthropic" or sdk_hint == "anthropic":
+                    response = self._call_anthropic(attempt_messages, system, temp, max_toks)
+                elif self.provider == "gemini":
+                    response = self._call_gemini(attempt_messages, system, temp, max_toks)
+                else:
+                    response = self._call_openai_compat(attempt_messages, system, temp, max_toks)
+                response.duration_sec = round(time.monotonic() - started, 3)
+            except Exception as error:
+                self.last_usage_summary['unknown_usage_attempts'] += 1
+                self.last_usage_summary['usage_complete'] = False
+                failure_stages.append('transport')
+                emit_attempt(context, "attempt_error", **identity,
+                             stage="backend_invocation", error_type=type(error).__name__,
+                             duration_sec=round(time.monotonic() - started, 3))
+                raise
+            response_received = True
+            # This event must precede JSON extraction, repair and schema validation.
+            evidence = response_evidence(response)
+            usage = reported_usage_totals(evidence)
+            for key in ('prompt', 'completion', 'total'):
+                if usage[key] is not None:
+                    self.last_usage_summary['known_usage'][key] += usage[key]
+            if any(usage[key] is None for key in ('prompt', 'completion', 'total')):
+                self.last_usage_summary['unknown_usage_attempts'] += 1
+                self.last_usage_summary['usage_complete'] = False
+            emit_attempt(context, "attempt_response", **{**identity, **evidence, "record_scope": identity["record_scope"]},
+                         duration_sec=response.duration_sec, recorded_before_parse=True)
+            return response
 
         last_error = None
         for attempt in range(1, self.config.max_retries + 1):
             try:
-                t0 = time.monotonic()
-                # Determine SDK backend: some providers use anthropic-compatible API
-                sdk_hint = PROVIDER_DEFAULTS.get(self.provider, {}).get("sdk", "")
-                if self.provider == "claude_cli":
-                    resp = self._call_claude_cli(messages, system, temp, tokens)
-                elif self.provider == "codex_cli":
-                    resp = self._call_codex_cli(
-                        messages, system, temp, tokens, json_schema=json_schema,
-                    )
-                elif self.provider == "anthropic" or sdk_hint == "anthropic":
-                    resp = self._call_anthropic(messages, system, temp, tokens)
-                elif self.provider == "gemini":
-                    resp = self._call_gemini(messages, system, temp, tokens)
-                else:
-                    # OpenAI-compatible (openai, kimi, qwen)
-                    resp = self._call_openai_compat(messages, system, temp, tokens)
-                resp.duration_sec = round(time.monotonic() - t0, 3)
-
-                # Persist the raw response BEFORE any parsing (write-before-parse)
-                _log_response(resp, "response", attempt, tokens)
-
-                # Try to parse JSON from content
+                resp = invoke(attempt, tokens, "initial" if attempt == 1 else "outer_retry")
                 if self.config.json_mode and resp.content:
-                    resp.parsed = self._extract_json(resp.content)
-
-                # Auto-retry with 2x tokens when truncation caused JSON parse failure
-                if (resp.finish_reason == "max_tokens"
-                        and self.config.json_mode
-                        and resp.parsed is None
-                        and tokens < 16384):
-                    retry_tokens = min(tokens * 2, 16384)
-                    logger.warning(
-                        "Truncated JSON detected (max_tokens=%d). "
-                        "Retrying with max_tokens=%d ...",
-                        tokens, retry_tokens,
-                    )
-                    t0 = time.monotonic()
-                    if self.provider == "gemini":
-                        resp = self._call_gemini(messages, system, temp, retry_tokens)
-                    elif self.provider == "claude_cli":
-                        resp = self._call_claude_cli(messages, system, temp, retry_tokens)
-                    elif self.provider == "codex_cli":
-                        resp = self._call_codex_cli(
-                            messages, system, temp, retry_tokens,
-                            json_schema=json_schema,
-                        )
-                    elif self.provider == "anthropic" or sdk_hint == "anthropic":
-                        resp = self._call_anthropic(messages, system, temp, retry_tokens)
-                    else:
-                        resp = self._call_openai_compat(messages, system, temp, retry_tokens)
-                    resp.duration_sec = round(time.monotonic() - t0, 3)
-                    _log_response(resp, "response_truncation_retry", attempt, retry_tokens)
+                    resp.parsed = self._extract_json(resp.content, prefer_last=self._prefer_last_json)
+                if (not self._strict_contract and resp.finish_reason == "max_tokens" and self.config.json_mode
+                        and resp.parsed is None and tokens < self._retry_token_limit(tokens)):
+                    retry_tokens = max(tokens, min(tokens * 2, self._retry_token_limit(tokens)))
+                    logger.warning("Truncated JSON detected (max_tokens=%d). Retrying with max_tokens=%d ...",
+                                   tokens, retry_tokens)
+                    emit_attempt(context, "retry_scheduled", previous_attempt_id=latest_attempt_id,
+                                 outer_attempt=attempt, reason="unparsed_max_tokens",
+                                 retry_max_tokens=retry_tokens)
+                    resp = invoke(attempt, retry_tokens, "truncation_retry")
                     if self.config.json_mode and resp.content:
-                        resp.parsed = self._extract_json(resp.content)
-
-                # Validate against schema if provided
+                        resp.parsed = self._extract_json(resp.content, prefer_last=self._prefer_last_json)
+                if self._strict_contract:
+                    if self.config.json_mode and resp.parsed is None:
+                        raise ValueError("Unparsed JSON response")
+                    if resp.finish_reason in ("max_tokens", "length"):
+                        raise ValueError("Truncated response is not an accepted logical result")
+                    if self.provider == "deepseek" and resp.finish_reason != "stop":
+                        # A parseable object may still be an aborted, filtered or
+                        # resource-limited partial response. Only normal completion
+                        # is an accepted DeepSeek result for this JSON-only protocol.
+                        raise ValueError("DeepSeek response did not finish normally")
+                    if self.provider == "openai" and resp.finish_reason != "stop":
+                        raise ValueError("OpenAI-format response did not finish normally")
+                    if self.provider in ("anthropic", "claude_cli") and resp.finish_reason != "end_turn":
+                        raise ValueError("Anthropic response did not finish normally")
+                    if self.provider == "codex_cli" and resp.finish_reason != "stop":
+                        raise ValueError("Codex response did not finish normally")
+                    if self.provider == "gemini" and resp.finish_reason != "stop":
+                        raise ValueError("Gemini response did not finish normally")
+                    # Normalize only after raw response archival and normal
+                    # completion checks. Truncated/malformed results cannot be
+                    # made acceptable by this narrow optional-field adapter.
+                    role = getattr(self, "response_role", None)
+                    if role is not None and resp.parsed is not None:
+                        resp.parsed, resp.normalization_audit = normalize_response_optional_nulls(resp.parsed, role, context.get("meta", {}))
+                        emit_attempt(context, "response_normalization", attempt_id=latest_attempt_id,
+                                     outer_attempt=attempt, transport_attempt=transport_sequence,
+                                     normalization=resp.normalization_audit)
+                    validator = getattr(self, "response_validator", None)
+                    if validator is not None:
+                        validator(resp.parsed)
                 if json_schema and resp.parsed is not None:
                     self._validate_schema(resp.parsed, json_schema)
-
+                emit_attempt(context, 'logical_call_accounting', outcome='accepted',
+                             usage_summary=self.last_usage_summary,
+                             attempt_ids=list(self.last_attempt_ids))
                 return resp
-
-            except Exception as e:
-                last_error = e
-                # Failed attempts are logged too, so systematic provider
-                # failures (e.g. a Worker falling back to the executor for
-                # most of a run) leave a complete audit trail.
-                _append_llm_log({
-                    "event": "error",
-                    "call_id": call_id,
-                    "attempt": attempt,
-                    "ts": _utc_now_iso(),
-                    "provider": self.provider,
-                    "model": self.config.model,
-                    "temperature": temp,
-                    "max_tokens": tokens,
-                    "meta": meta or {},
-                    "request": _request_snapshot,
-                    "error": f"{type(e).__name__}: {e}",
-                })
-                logger.warning(
-                    "LLM call attempt %d/%d failed (%s): %s",
-                    attempt, self.config.max_retries, self.provider, e,
-                )
+            except Exception as error:
+                last_error = error
+                if response_received:
+                    failure_stages.append('invalid_response')
+                    emit_attempt(context, "attempt_error", attempt_id=latest_attempt_id,
+                                 outer_attempt=attempt, transport_attempt=transport_sequence,
+                                 stage="parse_or_schema", error_type=type(error).__name__,
+                                 validation_detail=(str(error)[:300] if isinstance(error, ValueError) else None))
+                logger.warning("LLM call attempt %d/%d failed (%s): %s",
+                               attempt, self.config.max_retries, self.provider, type(error).__name__)
                 if attempt < self.config.max_retries:
-                    time.sleep(self.config.retry_delay_sec * attempt)
+                    if (self._strict_contract and response_received
+                            and getattr(resp, "finish_reason", "") not in ("max_tokens", "length")
+                            and isinstance(error, ValueError) and resp.parsed is not None):
+                        # Repeat the original evidence once, plus one precise format
+                        # correction. Never echo the failed long explanation/thoughts.
+                        correction = ("Output-format correction: " + str(error)[:240] +
+                                      ". Return one corrected JSON object using the same evidence and task. "
+                                      "Do not add a new physical diagnosis merely to fix the format.")
+                        attempt_messages = copy.deepcopy(messages) + [{"role": "user", "content": correction}]
+                    if self._strict_contract and response_received and getattr(resp, "finish_reason", "") in ("max_tokens", "length"):
+                        tokens = max(tokens, min(tokens * 2, self._retry_token_limit(tokens)))
+                    delay = self.config.retry_delay_sec * (1 if self.config.failure_mode == "stop" else attempt)
+                    emit_attempt(context, "retry_scheduled", previous_attempt_id=latest_attempt_id,
+                                 outer_attempt=attempt, reason="outer_attempt_error",
+                                 delay_sec=delay,
+                                 error_type=type(error).__name__, retry_max_tokens=tokens)
+                    time.sleep(delay)
+        # Never expose SDK URLs, tokens, response bodies or headers in an exception string.
+        kinds = set(failure_stages)
+        self.last_failure_class = next(iter(kinds)) if len(kinds) == 1 else 'mixed'
+        emit_attempt(context, 'logical_call_accounting', outcome='exhausted',
+                     failure_class=self.last_failure_class,
+                     usage_summary=self.last_usage_summary,
+                     attempt_ids=list(self.last_attempt_ids))
+        raise LLMCallExhausted(self.config.max_retries, type(last_error).__name__,
+                               self.last_failure_class, self.last_usage_summary) from None
 
-        raise RuntimeError(
-            f"LLM call failed after {self.config.max_retries} retries: {last_error}"
-        ) from last_error
 
     def test_connection(self) -> Dict[str, Any]:
         """Quick connectivity test. Returns model info and latency."""
+        from .prompt_source import get_text
         t0 = time.monotonic()
         resp = self.chat(
-            messages=[{"role": "user", "content": "Reply with exactly: {\"status\": \"ok\"}"}],
-            system="You are a test assistant. Always reply in valid JSON.",
+            messages=[{"role": "user", "content": get_text("llm_connection_user", protocol=self.config.static_input_protocol)}],
+            system=get_text("llm_connection_system", protocol=self.config.static_input_protocol),
             temperature=0.0,
-            max_tokens=64,
+            max_tokens=self._connection_probe_tokens(),
         )
         latency = round(time.monotonic() - t0, 3)
         return {
@@ -434,6 +607,8 @@ class LLMClient:
                 "api_key": self._api_key,
                 "timeout": self.config.timeout_sec,
             }
+            if self._strict_contract:
+                kwargs["max_retries"] = 0
             # Support custom base_url for Anthropic-compatible providers (e.g., MiniMax)
             if self._base_url:
                 kwargs["base_url"] = self._base_url
@@ -450,374 +625,58 @@ class LLMClient:
             "temperature": temperature,
             "messages": messages,
         }
+        if self._temperature_omitted():
+            kwargs.pop("temperature", None)
         if system:
-            kwargs["system"] = system
+            if self.config.extra_params.get("prompt_cache_system", False):
+                # Same system text and independent messages; only mark the
+                # stable prefix for the provider's default five-minute cache.
+                kwargs["system"] = [{"type": "text", "text": system,
+                                     "cache_control": {"type": "ephemeral"}}]
+            else:
+                kwargs["system"] = system
+        kwargs.update(self._provider_request_options())
+        # No forced tools or additional output schema: the existing prompt and
+        # local validator remain the JSON contract for native Claude requests.
         resp = client.messages.create(**kwargs)
         content = ""
+        reasoning = []
         for block in resp.content:
-            if hasattr(block, "text"):
+            if getattr(block, "type", "") == "text":
                 content += block.text
+            elif getattr(block, "type", "") == "thinking":
+                reasoning.append(getattr(block, "thinking", "") or "")
+        # Anthropic input_tokens excludes prompt-cache reads and writes.
+        input_total = (resp.usage.input_tokens + (getattr(resp.usage, "cache_read_input_tokens", None) or 0)
+                       + (getattr(resp.usage, "cache_creation_input_tokens", None) or 0))
         return LLMResponse(
             content=content,
             model=resp.model,
             provider=self.provider,
-            prompt_tokens=resp.usage.input_tokens,
+            prompt_tokens=input_total,
             completion_tokens=resp.usage.output_tokens,
-            total_tokens=resp.usage.input_tokens + resp.usage.output_tokens,
+            total_tokens=input_total + resp.usage.output_tokens,
             finish_reason=resp.stop_reason or "",
             raw_response=resp,
+            reasoning_content="\n".join(reasoning) or None,
         )
 
-    # ----- Claude CLI (local `claude` binary, no HTTP API) -----
+    # ----- Local CLI transports (isolated; see llm_cli) -----
 
-    def _call_claude_cli(
-        self, messages: List[Dict], system: str, temperature: float, max_tokens: int,
-    ) -> LLMResponse:
-        """Invoke the local `claude` CLI binary instead of the HTTP API.
-
-        Auth is handled by Claude Code's own credential store (OAuth /
-        subscription / keychain), so no API key is required.
-
-        Note: the CLI does not expose `temperature` or `max_tokens` as flags.
-        These config knobs are ignored when calling via CLI; the CLI uses
-        Claude Code's own defaults for sampling.
-        """
-        import subprocess
-        import shutil
-        import tempfile
-
-        # Resolve binary path (config.base_url can override the default `claude`)
-        binary = self._base_url or PROVIDER_DEFAULTS.get(
-            self.provider, {}
-        ).get("binary", "claude")
-        if not shutil.which(binary) and not os.path.isabs(binary):
-            raise RuntimeError(
-                f"Cannot find '{binary}' on PATH. Install Claude Code or set "
-                f"`base_url` in config to the full path of the binary."
-            )
-
-        # Flatten messages into a single user prompt for -p mode.
-        # If multiple messages exist (rare in our stateless flow), we
-        # concatenate them with role markers so the conversation context is
-        # preserved.
-        if len(messages) == 1 and messages[0].get("role", "user") == "user":
-            user_prompt = messages[0]["content"]
-        else:
-            parts = []
-            for m in messages:
-                role = m.get("role", "user").upper()
-                parts.append(f"[{role}]\n{m.get('content','')}")
-            user_prompt = "\n\n".join(parts)
-
-        # Build the command. System prompt goes through a temp file because
-        # our system prompts are large (~10K chars) and embedding via argv
-        # works but is cleaner via --system-prompt-file.
-        cmd = [
-            binary,
-            "-p",                       # non-interactive print mode
-            "--model", self.config.model,
-            "--output-format", "json",
-            "--tools", "",              # pure LLM backend: disable all tools
-        ]
-        sys_path = None
-        if system:
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".txt", delete=False, encoding="utf-8"
-                ) as tf:
-                    tf.write(system)
-                    sys_path = tf.name
-                cmd += ["--system-prompt-file", sys_path]
-            except OSError as e:
-                logger.warning(
-                    "Could not write system prompt to temp file (%s); "
-                    "falling back to inline arg.", e
-                )
-                cmd += ["--system-prompt", system]
-
-        try:
-            result = subprocess.run(
-                cmd,
-                input=user_prompt,
-                capture_output=True,
-                text=True,
-                timeout=self.config.timeout_sec,
-            )
-        except subprocess.TimeoutExpired as e:
-            if sys_path:
-                try:
-                    os.unlink(sys_path)
-                except OSError:
-                    pass
-            raise RuntimeError(
-                f"claude CLI timed out after {self.config.timeout_sec}s"
-            ) from e
-        finally:
-            if sys_path:
-                try:
-                    os.unlink(sys_path)
-                except OSError:
-                    pass
-
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"claude CLI exited {result.returncode}. "
-                f"stderr: {result.stderr[:500]}"
-            )
-
-        # Parse JSON wrapper
-        try:
-            wrapper = json.loads(result.stdout)
-        except json.JSONDecodeError as e:
-            raise RuntimeError(
-                f"claude CLI returned non-JSON output (parse error: {e}). "
-                f"First 300 chars: {result.stdout[:300]}"
-            ) from e
-
-        if wrapper.get("is_error"):
-            err = wrapper.get("api_error_status") or wrapper.get("subtype", "unknown")
-            raise RuntimeError(f"claude CLI reported error: {err}")
-
-        content = wrapper.get("result", "") or ""
-        usage = wrapper.get("usage", {}) or {}
-        # input_tokens here counts only the *non-cached* portion; the cached
-        # portion is recorded separately. For consistency with the other
-        # providers we sum cache_creation + cache_read + input_tokens.
-        prompt_tokens = (
-            usage.get("input_tokens", 0)
-            + usage.get("cache_creation_input_tokens", 0)
-            + usage.get("cache_read_input_tokens", 0)
-        )
-        completion_tokens = usage.get("output_tokens", 0)
-
+    def _call_cli(self, messages: List[Dict], system: str, max_tokens: int) -> LLMResponse:
+        from .llm_cli import invoke
+        result = invoke(self.provider, self.config.model, system, messages, max_tokens,
+                        self.config.timeout_sec, self.config.extra_params)
         return LLMResponse(
-            content=content,
-            model=self.config.model,
+            content=result["content"],
+            model=result["model"],
             provider=self.provider,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            finish_reason=wrapper.get("stop_reason", ""),
-            raw_response=wrapper,
+            prompt_tokens=result["prompt_tokens"],
+            completion_tokens=result["completion_tokens"],
+            total_tokens=result["prompt_tokens"] + result["completion_tokens"],
+            finish_reason=result["finish_reason"],
+            raw_response=result["raw"],
         )
-
-    # ----- Codex CLI (local `codex exec` binary, no HTTP API) -----
-
-    def _call_codex_cli(
-        self,
-        messages: List[Dict],
-        system: str,
-        temperature: float,
-        max_tokens: int,
-        json_schema: Optional[Dict] = None,
-    ) -> LLMResponse:
-        """Invoke local ``codex exec`` and return its final agent message.
-
-        Auth is handled by Codex's credential store. The CLI does not expose
-        ``temperature`` or ``max_tokens`` controls, so those values are request
-        metadata only and are not effective sampling/output-limit settings for
-        this provider.
-
-        User/history content is always delivered through stdin so large Worker
-        prompts never consume argv space. ``system`` is supplied as Codex
-        ``developer_instructions`` and an optional response schema is supplied
-        through ``--output-schema`` after normalizing a strict Codex-only copy.
-        Stdout is a JSONL event stream; its exact text is retained in
-        ``LLMResponse.raw_response``.
-        """
-        import shutil
-        import subprocess
-        import tempfile
-
-        binary = self._base_url or PROVIDER_DEFAULTS.get(
-            self.provider, {}
-        ).get("binary", "codex")
-        if not shutil.which(binary) and not os.path.isabs(binary):
-            raise RuntimeError(
-                f"Cannot find '{binary}' on PATH. Install Codex CLI or set "
-                f"`base_url` in config to the full path of the binary."
-            )
-
-        if len(messages) == 1 and messages[0].get("role", "user") == "user":
-            user_prompt = messages[0].get("content", "")
-        else:
-            parts = []
-            for message in messages:
-                role = message.get("role", "user").upper()
-                parts.append(f"[{role}]\n{message.get('content', '')}")
-            user_prompt = "\n\n".join(parts)
-
-        cmd = [
-            binary,
-            "exec",
-            "--json",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--sandbox", "read-only",
-            "--model", self.config.model,
-            "--color", "never",
-            "-c", 'approval_policy="never"',
-        ]
-        if system:
-            # JSON string syntax is valid TOML basic-string syntax for the
-            # characters emitted here, and subprocess receives argv directly.
-            encoded_system = json.dumps(system, ensure_ascii=False)
-            cmd += ["-c", f"developer_instructions={encoded_system}"]
-
-        schema_path = None
-        if json_schema:
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".json", delete=False, encoding="utf-8"
-                ) as schema_file:
-                    json.dump(
-                        self._codex_strict_output_schema(json_schema),
-                        schema_file,
-                        ensure_ascii=False,
-                    )
-                    schema_path = schema_file.name
-                cmd += ["--output-schema", schema_path]
-            except OSError as exc:
-                raise RuntimeError(
-                    f"Could not write Codex output schema temp file: {exc}"
-                ) from exc
-
-        # A lone '-' makes stdin the full prompt. Never move user_prompt into
-        # argv: production Worker prompts can contain tens of thousands of
-        # tokens and approach the platform ARG_MAX limit.
-        cmd.append("-")
-
-        try:
-            result = subprocess.run(
-                cmd,
-                input=user_prompt,
-                capture_output=True,
-                text=True,
-                timeout=self.config.timeout_sec,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"codex CLI timed out after {self.config.timeout_sec}s"
-            ) from exc
-        finally:
-            if schema_path:
-                try:
-                    os.unlink(schema_path)
-                except OSError:
-                    pass
-
-        if result.returncode != 0:
-            # Codex reports structured API failures on stdout while routine
-            # startup warnings go to stderr. Preserve stdout in the exception
-            # so chat()'s error record contains the actionable event stream.
-            raise RuntimeError(
-                f"codex CLI exited {result.returncode}. "
-                f"stdout: {result.stdout or '<empty>'} "
-                f"stderr tail: {result.stderr[-2000:]}"
-            )
-
-        raw_event_stream = result.stdout
-        events: List[Dict[str, Any]] = []
-        for line_no, line in enumerate(raw_event_stream.splitlines(), start=1):
-            if not line.strip():
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(
-                    f"codex CLI returned malformed JSONL at line {line_no}: "
-                    f"{exc}. First 300 chars: {line[:300]}"
-                ) from exc
-            if not isinstance(event, dict):
-                raise RuntimeError(
-                    f"codex CLI JSONL line {line_no} is not an object"
-                )
-            events.append(event)
-
-        failure_event = next(
-            (
-                event for event in events
-                if event.get("type") in {"error", "turn.failed"}
-            ),
-            None,
-        )
-        if failure_event is not None:
-            detail = failure_event.get("error") or failure_event.get("message")
-            raise RuntimeError(
-                f"codex CLI reported failure: {detail or failure_event}. "
-                f"Event stream: {raw_event_stream}"
-            )
-
-        agent_messages = []
-        usage: Dict[str, Any] = {}
-        turn_completed = False
-        for event in events:
-            event_type = event.get("type")
-            item = event.get("item")
-            if (
-                event_type == "item.completed"
-                and isinstance(item, dict)
-                and item.get("type") == "agent_message"
-                and isinstance(item.get("text"), str)
-            ):
-                agent_messages.append(item["text"])
-            elif event_type == "turn.completed":
-                turn_completed = True
-                if isinstance(event.get("usage"), dict):
-                    usage = event["usage"]
-
-        if not agent_messages:
-            raise RuntimeError(
-                "codex CLI JSONL contained no completed agent_message"
-            )
-        if not turn_completed:
-            raise RuntimeError(
-                "codex CLI JSONL contained no turn.completed event"
-            )
-
-        # Verified against codex-cli 0.144.2: input_tokens already includes
-        # cached_input_tokens, and output_tokens already includes
-        # reasoning_output_tokens. The cached/reasoning fields are subsets and
-        # must not be added again when computing LLMResponse totals.
-        prompt_tokens = int(usage.get("input_tokens", 0) or 0)
-        completion_tokens = int(usage.get("output_tokens", 0) or 0)
-
-        return LLMResponse(
-            content=agent_messages[-1],
-            model=self.config.model,
-            provider=self.provider,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            finish_reason="stop",
-            raw_response=raw_event_stream,
-        )
-
-    @staticmethod
-    def _codex_strict_output_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-        """Return a strict schema copy accepted by Codex structured output.
-
-        Codex requires every object property to appear in ``required`` and
-        disallows undeclared properties. This narrows only the temporary schema
-        sent to the CLI; chat() still validates the parsed response against the
-        caller's original schema after verbatim logging.
-        """
-        def _strictify(node: Any) -> Any:
-            if isinstance(node, list):
-                return [_strictify(item) for item in node]
-            if not isinstance(node, dict):
-                return node
-
-            strict = {key: _strictify(value) for key, value in node.items()}
-            properties = strict.get("properties")
-            if strict.get("type") == "object" and isinstance(properties, dict):
-                strict["required"] = list(properties.keys())
-                strict["additionalProperties"] = False
-            return strict
-
-        return _strictify(schema)
 
     # ----- OpenAI-compatible -----
 
@@ -831,6 +690,7 @@ class LLMClient:
                 api_key=self._api_key,
                 base_url=self._base_url or None,
                 timeout=self.config.timeout_sec,
+                **({"max_retries": 0} if self._strict_contract else {}),
             )
         return self._openai_client
 
@@ -851,6 +711,13 @@ class LLMClient:
         }
         if self.config.json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        provider_options = self._provider_request_options()
+        if provider_options:
+            # OpenAI SDK extra_body forwards provider-specific JSON fields verbatim.
+            kwargs["extra_body"] = provider_options
+        if self._temperature_omitted():
+            # The local omission policy is never forwarded in extra_body.
+            kwargs.pop("temperature", None)
 
         resp = client.chat.completions.create(**kwargs)
         choice = resp.choices[0]
@@ -864,6 +731,7 @@ class LLMClient:
             total_tokens=usage.total_tokens if usage else 0,
             finish_reason=choice.finish_reason or "",
             raw_response=resp,
+            reasoning_content=getattr(choice.message, "reasoning_content", None),
         )
 
     # ----- Google Gemini -----
@@ -875,7 +743,16 @@ class LLMClient:
                 from google import genai
             except ImportError:
                 raise ImportError("pip install google-genai")
-            self._gemini_model = genai.Client(api_key=self._api_key)
+            from google.genai import types
+            http_options = {"timeout": int(self.config.timeout_sec * 1000)}
+            if self._strict_contract:
+                http_options["retry_options"] = types.HttpRetryOptions(attempts=1)
+            if self._base_url:
+                http_options["base_url"] = self._base_url
+            self._gemini_model = genai.Client(
+                api_key=self._api_key, vertexai=False,
+                http_options=types.HttpOptions(**http_options),
+            )
         return self._gemini_model
 
     def _call_gemini(
@@ -891,9 +768,6 @@ class LLMClient:
 
         # Build contents in Gemini format
         contents = []
-        if system:
-            contents.append({"role": "user", "parts": [{"text": f"[System instruction]\n{system}"}]})
-            contents.append({"role": "model", "parts": [{"text": "Understood. I will follow these instructions."}]})
         for msg in messages:
             role = "model" if msg["role"] == "assistant" else "user"
             contents.append({"role": role, "parts": [{"text": msg["content"]}]})
@@ -903,8 +777,14 @@ class LLMClient:
             "temperature": temperature,
             "max_output_tokens": max_tokens,
         }
+        if self._temperature_omitted():
+            gen_config_kwargs.pop("temperature", None)
+        if system:
+            gen_config_kwargs["system_instruction"] = system
         if self.config.json_mode:
             gen_config_kwargs["response_mime_type"] = "application/json"
+        if "thinking_config" in self._provider_request_options():
+            gen_config_kwargs["thinking_config"] = types.ThinkingConfig(**self._provider_request_options()["thinking_config"])
         gen_config = types.GenerateContentConfig(**gen_config_kwargs)
 
         resp = client.models.generate_content(
@@ -913,47 +793,42 @@ class LLMClient:
             config=gen_config,
         )
 
-        # Extract text
-        try:
-            text = resp.text if resp.text else ""
-        except (ValueError, AttributeError):
-            text = ""
-            if resp.candidates:
-                for part in resp.candidates[0].content.parts:
-                    text += part.text
-            if not text:
-                logger.warning("Gemini response had no extractable text.")
-
-        # Usage metadata
-        prompt_tokens = 0
-        completion_tokens = 0
-        if hasattr(resp, "usage_metadata") and resp.usage_metadata:
-            prompt_tokens = getattr(resp.usage_metadata, "prompt_token_count", 0) or 0
-            completion_tokens = getattr(resp.usage_metadata, "candidates_token_count", 0) or 0
-
-        # Extract actual finish reason (was hardcoded as "stop" — caused silent truncation)
-        finish_reason = "stop"
-        if resp.candidates:
-            raw_fr = getattr(resp.candidates[0], "finish_reason", None)
+        # Only final text is parsed; returned thought summaries are auxiliary.
+        text_parts, reasoning_parts = [], []
+        candidates = getattr(resp, "candidates", None) or []
+        if candidates:
+            content = getattr(candidates[0], "content", None)
+            for part in getattr(content, "parts", None) or []:
+                value = getattr(part, "text", None)
+                if value:
+                    (reasoning_parts if getattr(part, "thought", False) else text_parts).append(value)
+        text = "".join(text_parts)
+        usage = getattr(resp, "usage_metadata", None)
+        prompt_tokens = getattr(usage, "prompt_token_count", 0) or 0
+        final_tokens = getattr(usage, "candidates_token_count", 0) or 0
+        thinking_tokens = getattr(usage, "thoughts_token_count", 0) or 0
+        # Gemini reports final and thinking tokens separately. Compatibility
+        # completion includes both, while raw usage is preserved for comparison.
+        completion_tokens = final_tokens + thinking_tokens
+        reported_total = getattr(usage, "total_token_count", None)
+        total_tokens = reported_total if reported_total is not None else prompt_tokens + completion_tokens
+        finish_reason = ""
+        if candidates:
+            raw_fr = getattr(candidates[0], "finish_reason", None)
             if raw_fr is not None:
-                # Enum like FinishReason.STOP → "stop", FinishReason.MAX_TOKENS → "max_tokens"
-                finish_reason = str(raw_fr).split(".")[-1].lower()
+                finish_reason = str(getattr(raw_fr, "value", raw_fr)).split(".")[-1].lower()
         if finish_reason == "max_tokens":
-            logger.warning(
-                "Gemini response TRUNCATED (finish_reason=MAX_TOKENS, "
-                "max_output_tokens=%d, completion_tokens=%d). Output may be incomplete.",
-                max_tokens, completion_tokens,
-            )
-
+            logger.warning("Gemini response TRUNCATED (max_output_tokens=%d).", max_tokens)
         return LLMResponse(
             content=text,
-            model=self.config.model,
+            model=getattr(resp, "model_version", None) or self.config.model,
             provider="gemini",
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
+            total_tokens=total_tokens,
             finish_reason=finish_reason,
             raw_response=resp,
+            reasoning_content="\n".join(reasoning_parts) or None,
         )
 
     # ----- Utilities -----
@@ -962,11 +837,11 @@ class LLMClient:
     def _fix_json_text(text: str) -> str:
         """Fix common LLM JSON issues before parsing."""
         import re
-        # 1. Gemini sometimes uses \' (invalid JSON escape) instead of '
+        # 1. Replace the invalid JSON escape \' with '
         text = text.replace("\\'", "'")
         # 2. Remove trailing commas before } or ] (common LLM mistake)
         text = re.sub(r',\s*([}\]])', r'\1', text)
-        # 3. Fix truncated decimals: "0.01." → "0.01" (Gemini Flash)
+        # 3. Fix truncated decimals: "0.01." → "0.01"
         text = re.sub(r'(\d+\.\d+)\.(\s*[,}\]\n])', r'\1\2', text)
         # 4. Fix trailing dot on integers: ": 8." → ": 8.0"
         text = re.sub(r':\s*(\d+)\.\s*([,}\]])', r': \1.0\2', text)
@@ -977,7 +852,7 @@ class LLMClient:
         """Ensure parsed JSON is a dict. Handle common non-dict returns."""
         if isinstance(parsed, dict):
             return parsed
-        # Gemini sometimes returns a JSON string that itself contains JSON
+        # A response may be a JSON string that itself contains JSON
         if isinstance(parsed, str):
             try:
                 inner = json.loads(parsed)
@@ -994,9 +869,25 @@ class LLMClient:
         return None
 
     @staticmethod
-    def _extract_json(text: str) -> Optional[Dict[str, Any]]:
+    def _extract_json(text: str, prefer_last: bool = False) -> Optional[Dict[str, Any]]:
         """Try to extract JSON from LLM response text."""
         text = text.strip()
+        # A response may contain several JSON values; use the last complete
+        # top-level value without counting its nested objects twice.
+        if prefer_last:
+            decoder = json.JSONDecoder(); cursor = 0; last_value = None
+            while cursor < len(text):
+                start = next((i for i in range(cursor, len(text)) if text[i] in "{["), None)
+                if start is None: break
+                try:
+                    value, end = decoder.raw_decode(text, start)
+                except json.JSONDecodeError:
+                    cursor = start + 1
+                else:
+                    last_value = value
+                    cursor = end
+            if isinstance(last_value, dict):
+                return last_value
         fixed_text = LLMClient._fix_json_text(text)
 
         # Direct JSON parse (try fixed first, then original)
@@ -1074,78 +965,9 @@ class LLMClient:
         return None
 
     @staticmethod
-    def _validate_schema(data: Dict, schema: Dict) -> None:
-        """Recursive JSON schema validation.
-
-        Supports: type (object/array/string/number/integer/boolean/null),
-        properties recursion, required at every object level,
-        additionalProperties:false, items for arrays, and enum.
-        Unknown/unsupported schema keywords are ignored.
-        """
-        LLMClient._validate_node(data, schema, "")
-
-    @staticmethod
-    def _validate_node(value, schema: Dict, path: str) -> None:
-        loc = path or "<root>"
-
-        expected_type = schema.get("type")
-        if expected_type is not None:
-            allowed = expected_type if isinstance(expected_type, list) else [expected_type]
-            if not any(LLMClient._type_matches(value, t) for t in allowed):
-                raise ValueError(
-                    f"JSON schema validation failed at {loc}: "
-                    f"expected {expected_type}, got {type(value).__name__}"
-                )
-
-        enum_values = schema.get("enum")
-        if enum_values is not None and value not in enum_values:
-            raise ValueError(
-                f"JSON schema validation failed at {loc}: "
-                f"value {value!r} not in enum {enum_values}"
-            )
-
-        if isinstance(value, dict):
-            required = schema.get("required", [])
-            missing = [k for k in required if k not in value]
-            if missing:
-                raise ValueError(
-                    f"JSON schema validation failed at {loc}: "
-                    f"missing required fields {missing}"
-                )
-            properties = schema.get("properties", {})
-            if schema.get("additionalProperties") is False:
-                extra = [k for k in value if k not in properties]
-                if extra:
-                    raise ValueError(
-                        f"JSON schema validation failed at {loc}: unexpected keys {extra}"
-                    )
-            for k, v in value.items():
-                if k in properties and isinstance(properties[k], dict):
-                    child_path = f"{path}.{k}" if path else k
-                    LLMClient._validate_node(v, properties[k], child_path)
-        elif isinstance(value, list):
-            items_schema = schema.get("items")
-            if isinstance(items_schema, dict):
-                for i, item in enumerate(value):
-                    LLMClient._validate_node(item, items_schema, f"{path}[{i}]")
-
-    @staticmethod
-    def _type_matches(value, type_name: str) -> bool:
-        if type_name == "object":
-            return isinstance(value, dict)
-        if type_name == "array":
-            return isinstance(value, list)
-        if type_name == "string":
-            return isinstance(value, str)
-        if type_name == "number":
-            return isinstance(value, (int, float)) and not isinstance(value, bool)
-        if type_name == "integer":
-            return isinstance(value, int) and not isinstance(value, bool)
-        if type_name == "boolean":
-            return isinstance(value, bool)
-        if type_name == "null":
-            return value is None
-        return True  # unknown type keyword: ignore
+    def _validate_schema(data: Any, schema: Dict, path: str = "$") -> None:
+        from .output_contract import validate_schema
+        validate_schema(data, schema, path)
 
 
 # ---------------------------------------------------------------------------

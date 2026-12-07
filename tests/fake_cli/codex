@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Fake `codex` CLI for offline tests (`exec --json` only)."""
+import json, os, re, sys, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _stub_common import answer, record
+
+FEATURES = ["shell_tool", "unified_exec", "view_image", "goals", "multi_agent", "tool_search", "apps",
+            "plugins", "hooks", "skill_search", "memories", "web_search_request", "steer"]
+argv = sys.argv[1:]
+if "--version" in argv:
+    print(os.environ.get("FAKE_CODEX_VERSION", "codex-cli 0.167.1")); sys.exit(0)
+if argv[:2] == ["features", "list"]:
+    print("\n".join(f"{name:40s} stable  true" for name in FEATURES)); sys.exit(0)
+if argv[:1] == ["exec"] and "--help" in argv:
+    print("--json --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules -C, --cd <DIR>"); sys.exit(0)
+prompt = sys.stdin.read()
+config = {}
+for index, item in enumerate(argv):
+    if item == "-c" and index + 1 < len(argv) and "=" in argv[index + 1]:
+        key, raw = argv[index + 1].split("=", 1)
+        config[key] = raw
+path = json.loads(config["model_instructions_file"]) if "model_instructions_file" in config else None
+system = open(path).read() if path else ""
+record("codex", argv, prompt, {"system_sha256": __import__("hashlib").sha256(system.encode()).hexdigest(),
+                               "system_chars": len(system), "config": config})
+mode = os.environ.get("FAKE_CLI_MODE", "ok")
+text = answer(system, prompt)
+events = [{"type": "thread.started", "thread_id": str(uuid.uuid4())}, {"type": "turn.started"}]
+if mode == "tool_use":
+    events.append({"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "ls"}})
+events.append({"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": text}})
+events.append({"type": "turn.completed", "usage": {"input_tokens": 1100 + len(prompt) // 4 + len(system) // 4,
+               "cached_input_tokens": len(system) // 4, "output_tokens": len(text) // 4 + 40,
+               "reasoning_output_tokens": 40}})
+if mode == "error":
+    print(json.dumps({"type": "turn.failed", "error": {"message": "stub failure"}})); sys.exit(1)
+print("\n".join(json.dumps(e) for e in events))

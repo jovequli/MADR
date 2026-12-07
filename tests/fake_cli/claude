@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Fake `claude` CLI for offline tests (print mode only)."""
+import json, os, sys, uuid
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _stub_common import answer, record
+
+HELP = """Usage: claude [options] [command] [prompt]
+  --disable-slash-commands  --effort <level>  --mcp-config <configs...>  --model <model>
+  --no-session-persistence  --output-format <format>  -p, --print  --safe-mode
+  --setting-sources <sources>  --strict-mcp-config  --system-prompt <prompt>  --tools <tools...>
+"""
+argv = sys.argv[1:]
+if "--version" in argv:
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.322 (Claude Code)")); sys.exit(0)
+if "--help" in argv:
+    print(HELP); sys.exit(0)
+def value(flag, default=None):
+    return argv[argv.index(flag) + 1] if flag in argv else default
+prompt = sys.stdin.read()
+system = open(value("--system-prompt-file")).read() if "--system-prompt-file" in argv else value("--system-prompt", "")
+record("claude", argv, prompt, {"system_sha256": __import__("hashlib").sha256(system.encode()).hexdigest(),
+                                "system_chars": len(system)})
+model = value("--model", "fake")
+mode = os.environ.get("FAKE_CLI_MODE", "ok")
+if prompt == ".":  # the run-start overhead probe always succeeds
+    mode = "ok"
+text = "I could not decide." if mode == "garbage" else answer(system, prompt)
+usage = {"input_tokens": 220 + len(prompt) // 4, "cache_creation_input_tokens": 0,
+         "cache_read_input_tokens": len(system) // 4, "output_tokens": len(text) // 4 + 30,
+         "output_tokens_details": {"thinking_tokens": 30}}
+wrapper = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 2 if mode == "two_turns" else 1,
+           "result": text, "stop_reason": "max_tokens" if mode == "truncated" else "end_turn",
+           "session_id": str(uuid.uuid4()), "usage": usage, "permission_denials": [],
+           "modelUsage": {model: {"inputTokens": usage["input_tokens"], "outputTokens": usage["output_tokens"]}},
+           "subagent_stats": {"spawned": 0}}
+if mode == "error":
+    wrapper.update(is_error=True, subtype="error_during_execution", api_error_status=529)
+    print(json.dumps(wrapper)); sys.exit(1)
+print(json.dumps(wrapper))

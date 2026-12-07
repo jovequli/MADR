@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "settings_file": "settings.json",
+  "team_config": "MADR_recommended.json",
+  "run_name": "MADR_recommended",
+  "api_profile": "anthropic_cached"
+}

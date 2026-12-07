@@ -1,43 +1,7 @@
 #!/usr/bin/env python3
-"""LangGraph graph builder for MADR calibration.
+"""Build the MADR calibration graph: exploration, topology-ordered station evaluation, station reports, Leader guidance, phase transition and final confirmation.
 
-Connects all node functions from graph_nodes into a StateGraph with
-conditional edges and the batch-level loop for topological processing.
-
-Workers are parallelized via ThreadPoolExecutor within the
-execute_batch_workers node (not via Send()), avoiding state-copy overhead.
-
-Graph structure:
-    START → init_calibration → round_start
-                                   ↓
-                              prepare_batch
-                                   ↓
-                       execute_batch_workers (ThreadPoolExecutor)
-                                   ↓
-                       collect_batch_results
-                                   ↓
-                          advance_batch
-                                   ↓
-                       [more topo levels?] ─yes→ prepare_batch
-                                   │ no
-                                   ↓
-                     post_round_diagnostics
-                                   ↓
-                          leader_review
-                                   ↓
-                       update_search_state
-                                   ↓
-                          record_round
-                                   ↓
-                     check_phase_transition
-                                   ↓
-                   check_round_continuation
-                                   ↓
-                      [continue?] ─yes→ round_start
-                         │ no
-                         ↓
-                      finalize → END
-"""
+Worker concurrency follows the configured execution limit."""
 
 from __future__ import annotations
 
@@ -48,10 +12,7 @@ from . import graph_nodes as N
 
 
 def build_calibration_graph() -> StateGraph:
-    """Build the MADR calibration graph.
-
-    Returns an uncompiled StateGraph.
-    """
+    """Return an uncompiled calibration StateGraph."""
     graph = StateGraph(CalibrationState)
 
     # ── Add nodes ──
@@ -63,7 +24,7 @@ def build_calibration_graph() -> StateGraph:
     graph.add_node("execute_batch_workers", N.execute_batch_workers)
     graph.add_node("collect_batch_results", N.collect_batch_results)
     graph.add_node("advance_batch", N.advance_batch)
-    graph.add_node("post_round_diagnostics", N.post_round_diagnostics)
+    graph.add_node("post_round_reports", N.post_round_reports)
     graph.add_node("leader_review", N.leader_review)
     graph.add_node("update_search_state", N.update_search_state)
     graph.add_node("record_round", N.record_round)
@@ -100,12 +61,12 @@ def build_calibration_graph() -> StateGraph:
         N.check_more_batches,
         {
             "prepare_batch": "prepare_batch",
-            "post_round_diagnostics": "post_round_diagnostics",
+            "post_round_reports": "post_round_reports",
         },
     )
 
     # ── Post-batch processing chain ──
-    graph.add_edge("post_round_diagnostics", "leader_review")
+    graph.add_edge("post_round_reports", "leader_review")
     graph.add_edge("leader_review", "update_search_state")
     graph.add_edge("update_search_state", "record_round")
     graph.add_edge("record_round", "check_phase_transition")

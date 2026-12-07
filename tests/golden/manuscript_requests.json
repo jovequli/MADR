@@ -1,0 +1,13 @@
+{
+  "requests": 76,
+  "requests_sha256": "54194ac4e7e06be304152e111f81977e81a637ddd8a2a37aeae710f73d16cf5e",
+  "source": "manuscript version of MADR with the CLI transports",
+  "run": [
+    "--stations",
+    "all",
+    "--pipeline",
+    "5:2:3,4:1:3,2:0:0"
+  ],
+  "fake_cli_mode": "stable_seed",
+  "normalized": "2 requests name five multi-candidate slots; rewritten to the three in use"
+}

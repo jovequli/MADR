@@ -1,0 +1,283 @@
+{
+  "run_name": "MADR_vic_cama_flood_example",
+  "max_rounds": 90,
+  "max_parallel_workers": 1,
+  "simulation_period": {
+    "start_year": 2000,
+    "end_year": 2024
+  },
+  "initial_exploration": {
+    "enabled": false,
+    "n_near": 10,
+    "n_random": 40,
+    "mode": "fresh",
+    "seed": 2026100503
+  },
+  "auxiliary_information": {
+    "components": ["stagnation_count", "coverage_directions", "step_rule"]
+  },
+  "model_binding": {
+    "mode": "real"
+  },
+  "outlet_subbasin_id": "jms",
+  "phase_config": {
+    "pipeline": [
+      {
+        "name": "VIC_ONLY",
+        "max_rounds": 50,
+        "mc_rounds": 11,
+        "mc_candidates": 3,
+        "patience_rounds": null
+      },
+      {
+        "name": "CAMA_FLOOD_ONLY",
+        "max_rounds": 30,
+        "mc_rounds": 5,
+        "mc_candidates": 3,
+        "patience_rounds": null
+      },
+      {
+        "name": "JOINT",
+        "max_rounds": 10,
+        "mc_rounds": 0,
+        "mc_candidates": 0,
+        "patience_rounds": null
+      }
+    ]
+  },
+  "param_ranges": {
+    "binfilt": [
+      0.001,
+      0.4
+    ],
+    "Ds": [
+      0.001,
+      1.0
+    ],
+    "Dsmax": [
+      1.0,
+      30.0
+    ],
+    "Ws": [
+      0.5,
+      1.0
+    ],
+    "soil_d2": [
+      0.1,
+      2.0
+    ],
+    "soil_d3": [
+      0.5,
+      2.0
+    ],
+    "Hc": [
+      0.01,
+      1.0
+    ],
+    "Hmin": [
+      0.5,
+      2.0
+    ],
+    "Wc": [
+      0.1,
+      4.0
+    ],
+    "Wmin": [
+      1.0,
+      10.0
+    ]
+  },
+  "initial_param_center": {
+    "binfilt": 0.2,
+    "Ds": 0.01,
+    "Dsmax": 10.0,
+    "Ws": 0.7,
+    "soil_d2": 0.3,
+    "soil_d3": 1.5,
+    "Hc": 0.1,
+    "Hmin": 1.0,
+    "Wc": 2.5,
+    "Wmin": 5.0
+  },
+  "initial_radius": {
+    "binfilt": 0.0399,
+    "Ds": 0.0999,
+    "Dsmax": 2.9,
+    "Ws": 0.05,
+    "soil_d2": 0.19,
+    "soil_d3": 0.15,
+    "Hc": 0.099,
+    "Hmin": 0.15,
+    "Wc": 0.39,
+    "Wmin": 0.9
+  },
+  "leader": {
+    "agent_id": "leader_jms",
+    "model": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "max_tokens": 16384,
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "timeout_sec": 600.0,
+    "max_retries": 5,
+    "retry_delay_sec": 2.0,
+    "base_url": "https://api.anthropic.com",
+    "extra_params": {
+      "prompt_cache_system": true,
+      "retry_max_tokens": 32768,
+      "temperature_policy": "omit"
+    }
+  },
+  "protocol_id": "E_phase_MC_three_fresh90_20261005",
+  "method": "MADR",
+  "warmup_period": {
+    "start_year": 2000,
+    "end_year": 2000
+  },
+  "evaluation_period": {
+    "start_year": 2001,
+    "end_year": 2024
+  },
+  "random_seed": 2026100503,
+  "runtime_audit": {
+    "enabled": true,
+    "retain_candidates": true
+  },
+  "routing_cache": {
+    "enabled": true
+  },
+  "output_root": "outputs/MADR_vic_cama_flood_example",
+  "representative_selection": "max_mean_nse_complete_round",
+  "representative_tie_break": "earliest_round",
+  "test_only": false,
+  "transport_protocol": "api",
+  "llm_failure_policy": {
+    "mode": "hold_center",
+    "max_attempts": 5,
+    "retry_delay_sec": 2.0,
+    "timeout_sec": 600.0
+  },
+  "experiment_protocol": {
+    "name": "tra_dual_knowledge_optional_trial_v3",
+    "radius_policy": "inactive",
+    "anti_flip_policy": "measured_direction_momentum_v1",
+    "feedback": "selected_candidate"
+  },
+  "static_input_protocol": {
+    "protocol": "minimal_static_sources_v1",
+    "storage": "markdown",
+    "worker_content": "minimal"
+  },
+  "worker_evidence_mode": "existing",
+  "prompt_visibility_protocol": {
+    "protocol": "minimal_prompt_visibility_v1",
+    "arm": "control"
+  },
+  "api_profile_id": "anthropic_cached",
+  "context_delivery_protocol": {
+    "protocol": "minimal_context_delivery_v1",
+    "arm": "E_refined"
+  },
+  "comparison_variant": "E_refined",
+  "context_efficiency": {
+    "deduplicate_feedback_records": false,
+    "lossless_history": false
+  },
+  "current_evidence_protocol": {
+    "protocol": "E_current_reference_v1",
+    "enabled": true
+  },
+  "_comment": "VIC + CaMa-Flood example with two nested gauges (recommended configuration). Run tools/check_model.py --team-config <this file> once on your installation before a calibration. The run writes into the CaMa-Flood package (channel script and maps, out/<station>) and into forcing_dir; use a package of its own for each run.",
+  "center_reference_cache": {
+    "enabled": true
+  },
+  "model_combination": "vic_cama_flood",
+  "vic_exe": "/path/to/vic_classic",
+  "workers": [
+    {
+      "agent_id": "worker_jq",
+      "subbasin_id": "jq",
+      "station_code": "JQ",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/observations/jiangqiao.csv",
+      "neighbors_downstream": [
+        "jms"
+      ],
+      "is_outlet": false,
+      "soil_base": "/path/to/model_inputs/jiangqiao/SOIL_PARAM_COMPLETE.txt",
+      "global_base": "/path/to/model_inputs/jiangqiao/global_param.txt",
+      "cama_flood_config": {
+        "cmf_pkg_dir": "/path/to/cmf_v420_pkg",
+        "basin_map": "J.Q_15min",
+        "diminfo": "diminfo_J.Q_025deg.txt",
+        "forcing_dir": "/path/to/cama_forcing/jiangqiao",
+        "forcing_var": "Runoff",
+        "forcing_prefix": "jq_runoff_1d",
+        "outlet": {
+          "ix": 13,
+          "iy": 19
+        },
+        "obs_file": "/path/to/observations/jiangqiao.csv",
+        "start_year": 2000,
+        "end_year": 2024,
+        "manning_river": 0.03,
+        "manning_floodplain": 0.1,
+        "omp_threads": 8
+      }
+    },
+    {
+      "agent_id": "worker_jms",
+      "subbasin_id": "jms",
+      "station_code": "JMS",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/observations/jiamusi.csv",
+      "neighbors_downstream": [],
+      "is_outlet": true,
+      "soil_base": "/path/to/model_inputs/jiamusi/SOIL_PARAM_COMPLETE.txt",
+      "global_base": "/path/to/model_inputs/jiamusi/global_param.txt",
+      "cama_flood_config": {
+        "cmf_pkg_dir": "/path/to/cmf_v420_pkg",
+        "basin_map": "J.M.S_15min",
+        "diminfo": "diminfo_J.M.S_025deg.txt",
+        "forcing_dir": "/path/to/cama_forcing/jiamusi",
+        "forcing_var": "Runoff",
+        "forcing_prefix": "jms_runoff_1d",
+        "outlet": {
+          "ix": 42,
+          "iy": 20
+        },
+        "obs_file": "/path/to/observations/jiamusi.csv",
+        "start_year": 2000,
+        "end_year": 2024,
+        "manning_river": 0.03,
+        "manning_floodplain": 0.1,
+        "omp_threads": 8
+      }
+    }
+  ]
+}

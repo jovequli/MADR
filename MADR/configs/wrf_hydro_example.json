@@ -1,0 +1,303 @@
+{
+  "run_name": "MADR_wrf_hydro_example",
+  "max_rounds": 90,
+  "max_parallel_workers": 1,
+  "simulation_period": {
+    "start_year": 2019,
+    "end_year": 2024,
+    "start_date": "2019-10-01",
+    "end_date": "2024-09-30"
+  },
+  "initial_exploration": {
+    "enabled": false,
+    "n_near": 10,
+    "n_random": 40,
+    "mode": "fresh",
+    "seed": 2026100503
+  },
+  "auxiliary_information": {
+    "components": ["stagnation_count", "coverage_directions", "step_rule"]
+  },
+  "model_binding": {
+    "mode": "real"
+  },
+  "outlet_subbasin_id": "01435000",
+  "phase_config": {
+    "pipeline": [
+      {
+        "name": "WRF_HYDRO",
+        "max_rounds": 90,
+        "mc_rounds": 16,
+        "mc_candidates": 3,
+        "patience_rounds": null
+      }
+    ]
+  },
+  "param_ranges": {
+    "bexp": [
+      0.4,
+      1.9
+    ],
+    "smcmax": [
+      0.8,
+      1.2
+    ],
+    "dksat": [
+      0.2,
+      10.0
+    ],
+    "slope": [
+      0.0,
+      1.0
+    ],
+    "lksatfac": [
+      10.0,
+      10000.0
+    ],
+    "retdeprtfac": [
+      0.1,
+      20000.0
+    ],
+    "MannN": [
+      0.1,
+      10.0
+    ],
+    "Zmax": [
+      10.0,
+      250.0
+    ],
+    "Expon": [
+      1.0,
+      8.0
+    ],
+    "Coeff": [
+      0.0001,
+      0.1
+    ]
+  },
+  "initial_param_center": {
+    "bexp": 1.15,
+    "smcmax": 1.0,
+    "dksat": 1.414,
+    "slope": 0.5,
+    "lksatfac": 316.2,
+    "retdeprtfac": 44.721,
+    "MannN": 1.0,
+    "Zmax": 130.0,
+    "Expon": 4.5,
+    "Coeff": 0.003162
+  },
+  "initial_radius": {
+    "bexp": 0.15,
+    "smcmax": 0.04,
+    "dksat": 0.98,
+    "slope": 0.1,
+    "lksatfac": 999.0,
+    "retdeprtfac": 1999.99,
+    "MannN": 0.99,
+    "Zmax": 24.0,
+    "Expon": 0.7,
+    "Coeff": 0.00999
+  },
+  "leader": {
+    "agent_id": "leader_01435000",
+    "model": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "max_tokens": 16384,
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "timeout_sec": 600.0,
+    "max_retries": 5,
+    "retry_delay_sec": 2.0,
+    "base_url": "https://api.anthropic.com",
+    "extra_params": {
+      "prompt_cache_system": true,
+      "retry_max_tokens": 32768,
+      "temperature_policy": "omit"
+    }
+  },
+  "protocol_id": "E_phase_MC_three_fresh90_20261005",
+  "method": "MADR",
+  "warmup_period": {},
+  "evaluation_period": {
+    "start_year": 2019,
+    "end_year": 2024,
+    "start_date": "2019-10-01",
+    "end_date": "2024-09-29"
+  },
+  "random_seed": 2026100503,
+  "runtime_audit": {
+    "enabled": true,
+    "retain_candidates": true
+  },
+  "routing_cache": {
+    "enabled": true
+  },
+  "output_root": "outputs/MADR_wflow_example",
+  "representative_selection": "max_mean_nse_complete_round",
+  "representative_tie_break": "earliest_round",
+  "test_only": false,
+  "transport_protocol": "api",
+  "llm_failure_policy": {
+    "mode": "hold_center",
+    "max_attempts": 5,
+    "retry_delay_sec": 2.0,
+    "timeout_sec": 600.0
+  },
+  "experiment_protocol": {
+    "name": "tra_dual_knowledge_optional_trial_v3",
+    "radius_policy": "inactive",
+    "anti_flip_policy": "measured_direction_momentum_v1",
+    "feedback": "selected_candidate"
+  },
+  "static_input_protocol": {
+    "protocol": "minimal_static_sources_v1",
+    "storage": "markdown",
+    "worker_content": "minimal"
+  },
+  "worker_evidence_mode": "existing",
+  "prompt_visibility_protocol": {
+    "protocol": "minimal_prompt_visibility_v1",
+    "arm": "control"
+  },
+  "api_profile_id": "anthropic_cached",
+  "context_delivery_protocol": {
+    "protocol": "minimal_context_delivery_v1",
+    "arm": "E_refined"
+  },
+  "comparison_variant": "E_refined",
+  "context_efficiency": {
+    "deduplicate_feedback_records": false,
+    "lossless_history": false
+  },
+  "current_evidence_protocol": {
+    "protocol": "E_current_reference_v1",
+    "enabled": true
+  },
+  "_comment": "WRF-Hydro example with five nested gauges on a water-year window that starts from restart files. The model is run by scripts/models/wrfhydro_command.py with a case file (configs/wrf_hydro_case.example.json); replace every /path/to value. One phase: all ten parameters are adjustable in every round. The periods state dates: the evaluation starts with the simulation, so warmup_period is empty, and it ends one day before the simulation, because the last local day of the model run is incomplete.",
+  "center_reference_cache": {
+    "enabled": true
+  },
+  "model_combination": "wrf_hydro",
+  "workers": [
+    {
+      "agent_id": "worker_01435000",
+      "subbasin_id": "01435000",
+      "station_code": "OUT",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/obs/obs_01435000.csv",
+      "neighbors_downstream": [],
+      "is_outlet": true
+    },
+    {
+      "agent_id": "worker_01434498",
+      "subbasin_id": "01434498",
+      "station_code": "G1",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/obs/obs_01434498.csv",
+      "neighbors_downstream": [
+        "01435000"
+      ],
+      "is_outlet": false
+    },
+    {
+      "agent_id": "worker_01434017",
+      "subbasin_id": "01434017",
+      "station_code": "G2",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/obs/obs_01434017.csv",
+      "neighbors_downstream": [
+        "01435000"
+      ],
+      "is_outlet": false
+    },
+    {
+      "agent_id": "worker_0143400680",
+      "subbasin_id": "0143400680",
+      "station_code": "G3",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/obs/obs_0143400680.csv",
+      "neighbors_downstream": [
+        "01434017"
+      ],
+      "is_outlet": false
+    },
+    {
+      "agent_id": "worker_01434025",
+      "subbasin_id": "01434025",
+      "station_code": "G4",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "max_tokens": 16384,
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "timeout_sec": 600.0,
+      "memory_window": 5,
+      "max_retries": 5,
+      "retry_delay_sec": 2.0,
+      "base_url": "https://api.anthropic.com",
+      "extra_params": {
+        "prompt_cache_system": true,
+        "retry_max_tokens": 32768,
+        "temperature_policy": "omit"
+      },
+      "obs_file": "/path/to/obs/obs_01434025.csv",
+      "neighbors_downstream": [
+        "01434498"
+      ],
+      "is_outlet": false
+    }
+  ],
+  "run_command": "python -B /path/to/MADR/scripts/models/wrfhydro_command.py --case /path/to/wrf_hydro_case.json --request {request} --output {output} --workdir {workdir}",
+  "run_timeout_sec": 18000
+}

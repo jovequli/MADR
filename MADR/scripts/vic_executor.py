@@ -3,7 +3,7 @@
 
 Provides a clean interface for running VIC+routing, compatible with
 the local vic_runner module. Supports both real and simulate modes.
-True parallel execution — no global state, no locks needed.
+Per-station locks isolate execution and evidence retention.
 """
 
 from __future__ import annotations
@@ -12,10 +12,16 @@ import hashlib
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from .routing_utils import UpstreamRoutingInfo
+
+from .execution_protocol import require_execution_inputs
+from .native_audit import NativeAudit, json_safe
+from .routing_cache import RoutingFluxCache, CacheMismatchError, _content_key
 
 logger = logging.getLogger(__name__)
 
@@ -90,14 +96,10 @@ class VICConfig:
     rout_exe: str = ""
     start_year: int = 1979
     end_year: int = 1980
-    flux_prefix: str = "huaihe_fluxes_"
-    vic_flux_source: str = ""  # Pre-existing flux dir for routing-only mode
-    spin_up_years: int = 0  # Warm-up years simulated before start_year, excluded from metrics
-    # Explicit evaluation window (evaluation_period). When set, the simulation
-    # runs exactly start_year..end_year, metrics use only this window, and
-    # spin_up_years is ignored.
     eval_start_year: Optional[int] = None
     eval_end_year: Optional[int] = None
+    flux_prefix: str = "fluxes_"
+    vic_flux_source: str = ""  # Pre-existing flux dir for routing-only mode
 
     def validate(self) -> List[str]:
         """Check that required paths exist."""
@@ -121,6 +123,7 @@ def run_vic_real(
     log_path: str,
     upstream_routing_info: Optional[List[UpstreamRoutingInfo]] = None,
     upstream_soil_info: Optional[List["UpstreamSoilInfo"]] = None,
+    runtime_event=None,
 ) -> Tuple[bool, Dict[str, float]]:
     """Run real VIC + routing model and return metrics.
 
@@ -141,11 +144,9 @@ def run_vic_real(
             start_year=int(vic_config.start_year),
             end_year=int(vic_config.end_year),
             flux_prefix=vic_config.flux_prefix,
-            spin_up_years=int(vic_config.spin_up_years),
-            eval_start_year=(int(vic_config.eval_start_year)
-                             if vic_config.eval_start_year is not None else None),
-            eval_end_year=(int(vic_config.eval_end_year)
-                           if vic_config.eval_end_year is not None else None),
+            eval_start_year=vic_config.eval_start_year,
+            eval_end_year=vic_config.eval_end_year,
+            runtime_event=runtime_event,
         )
         routing_params = {
             "velocity": params.get("velocity", 1.5),
@@ -160,14 +161,14 @@ def run_vic_real(
         )
 
         if not ok:
-            metrics = _nan_metrics()
+            metrics = {**_nan_metrics(), **metrics}
         return ok, metrics
 
     except Exception as e:
         logger.error("VIC execution failed for %s: %s", vic_config.basin_name, e)
         import traceback
         logger.error(traceback.format_exc())
-        return False, _nan_metrics()
+        return False, {**_nan_metrics(), "native_error": type(e).__name__, "error_message": str(e)}
 
 
 def _nan_metrics() -> Dict[str, float]:
@@ -193,6 +194,124 @@ class VICExecutor:
             raise ValueError(f"Invalid mode: {mode}. Must be 'simulate' or 'real'.")
         self.mode = mode
         self._vic_configs: Dict[str, VICConfig] = {}
+        self._audit = None
+        self._cache = None
+        self._reference_cache = None
+        self.reference_phase = "VIC_ONLY"
+        self._simulated_caches = {}
+        self._basin_locks = {}
+        self._configuration_lock = threading.RLock()
+
+    def configure_runtime_audit(self, output_root, enabled=True, retain_candidates=True, **options):
+        """Configure per-run evidence and restore its existing cache/accounting state."""
+        with self._configuration_lock:
+            root = Path(output_root).resolve()
+            if self._audit is not None:
+                if self._audit.root.parent != root:
+                    raise ValueError("Executor audit root cannot change during a run")
+                return self.get_accounting()
+            self._audit = NativeAudit(root, enabled=enabled, retain_candidates=retain_candidates)
+            self._cache = RoutingFluxCache(root) if self.mode == "real" else None
+            if options.get("center_reference_cache", True) and self.mode == "real" and enabled and retain_candidates:
+                from .center_reference_cache import CenterReferenceCache
+                self._reference_cache = CenterReferenceCache(root)
+        return self.get_accounting()
+
+    def lookup_center_reference(self, subbasin_id, params, upstream_soil_info=None,
+                                upstream_routing_info=None):
+        """Return verified native evidence, without starting any evaluation."""
+        if self._reference_cache is None:
+            return None
+        with self._basin_lock(subbasin_id):
+            require_execution_inputs(params, upstream_routing_info=upstream_routing_info,
+                                     upstream_soil_info=upstream_soil_info)
+            key = self._reference_cache.signature(self, subbasin_id, params,
+                                                   upstream_soil_info, upstream_routing_info)
+            return self._reference_cache.lookup(key, subbasin_id, params)
+
+    def reuse_center_reference(self, hit, destination, logical_round_id):
+        self._reference_cache.materialize(hit, destination)
+        record = hit["record"]
+        self._audit.event({"attempt_id": record["attempt_id"], "kind": "center_reference_reuse",
+                           "metadata": {"subbasin_id": record["subbasin_id"]}},
+                          "center_reference_reused", logical_round_id=logical_round_id,
+                          source_execution_identity={k: record[k] for k in ("run_id", "candidate_id", "phase_tag")},
+                          cache_key=hit["cache_key"])
+
+    def _ensure_audit(self, subbasin_id):
+        if self._audit is None:
+            cfg = self._vic_configs.get(subbasin_id)
+            if cfg is not None:
+                self.configure_runtime_audit(cfg.base_output_dir)
+            else:
+                # Simulate mode needs no output files. The baseline
+                # graph calls configure_runtime_audit explicitly before this.
+                self._audit = NativeAudit(Path.cwd(), enabled=False)
+        return self._audit
+
+    def get_accounting(self):
+        if self._audit is None:
+            counts = dict.fromkeys(NativeAudit.COUNTERS, 0)
+        else:
+            with self._audit.lock:
+                counts = dict(self._audit.counts)
+        return {**counts, "actual_routing_launches": counts["routing_launches"],
+                "cache_preparation": counts["cache_preparation_attempts"],
+                "mode": self.mode}
+
+    def _basin_lock(self, sid):
+        with self._configuration_lock:
+            return self._basin_locks.setdefault(sid, threading.RLock())
+
+    @staticmethod
+    def _simulated_cache_key(params, upstream_soil_info):
+        from .execution_protocol import SOIL_KEYS
+        return _content_key({"soil": {k: params[k] for k in SOIL_KEYS},
+                             "upstream": json_safe(upstream_soil_info or [])})
+
+    def prepare_routing_cache(self, subbasin_id, params, upstream_soil_info=None,
+                              upstream_routing_info=None):
+        """Prepare/revalidate fixed VIC flux; routing is never launched here.
+
+        Failure raises and never enables a failed cache. Explicit preparation
+        may rebuild a stale cache; ordinary routing-only candidates may not.
+        """
+        audit = self._ensure_audit(subbasin_id)
+        attempt = audit.start("cache_preparation", subbasin_id=subbasin_id,
+                              parameters_submitted=params, mode=self.mode,
+                              upstream_soil=json_safe(upstream_soil_info or []))
+        try:
+            with self._basin_lock(subbasin_id):
+                require_execution_inputs(params, upstream_routing_info=upstream_routing_info,
+                                         upstream_soil_info=upstream_soil_info)
+                if self.mode == "simulate":
+                    key = self._simulated_cache_key(params, upstream_soil_info)
+                    reused = self._simulated_caches.get(subbasin_id) == key
+                    self._simulated_caches[subbasin_id] = key
+                    status = {"status": "reused_simulated" if reused else "prepared_simulated",
+                              "subbasin_id": subbasin_id, "native_calls": 0, "key": key}
+                else:
+                    cfg = self._vic_configs.get(subbasin_id)
+                    if cfg is None:
+                        raise ValueError("No VIC config registered for " + subbasin_id)
+                    status = self._cache.prepare(subbasin_id, cfg, params,
+                                                 upstream_soil_info, audit.callback(attempt))
+                audit.finish(attempt, True, cache_status=status, effective_parameters=params)
+                return status
+        except Exception as error:
+            self._simulated_caches.pop(subbasin_id, None)
+            if self._cache is not None:
+                self._cache.deactivate(subbasin_id)
+            audit.finish(attempt, False, error={"type": type(error).__name__, "message": str(error)})
+            raise
+
+    def clear_routing_cache(self, remove_flux=True):
+        self._simulated_caches.clear()
+        status = (self._cache.clear(remove_flux=remove_flux) if self._cache is not None
+                  else {"status": "cleared_simulated", "basins": []})
+        for cfg in self._vic_configs.values():
+            cfg.vic_flux_source = ""
+        return status
 
     def register_basin(self, subbasin_id: str, vic_config: VICConfig):
         """Register a VIC configuration for a sub-basin (real mode only)."""
@@ -208,26 +327,82 @@ class VICExecutor:
         log_path: str = "",
         upstream_routing_info: Optional[List[UpstreamRoutingInfo]] = None,
         upstream_soil_info: Optional[List["UpstreamSoilInfo"]] = None,
-        upstream_cama_info: Optional[List[Any]] = None,
     ) -> Tuple[bool, Dict[str, float]]:
-        """Execute VIC model (or simulation) for a parameter set.
+        """Evaluate a candidate, retaining small evidence and exact launch counts."""
+        audit = self._ensure_audit(subbasin_id)
+        attempt = audit.start("candidate", subbasin_id=subbasin_id, run_id=run_id,
+                              candidate_id=candidate_id, phase_tag=phase_tag, mode=self.mode,
+                              parameters_submitted=params,
+                              upstream_soil=json_safe(upstream_soil_info or []),
+                              upstream_routing=json_safe(upstream_routing_info or []))
+        cache_status = {"status": "inactive"}
+        valid_params = False
+        try:
+            with self._basin_lock(subbasin_id):
+                require_execution_inputs(params, upstream_routing_info=upstream_routing_info,
+                                         upstream_soil_info=upstream_soil_info)
+                valid_params = True
+                if self.mode == "simulate":
+                    if subbasin_id in self._simulated_caches:
+                        if self._simulated_caches[subbasin_id] != self._simulated_cache_key(params, upstream_soil_info):
+                            raise CacheMismatchError("Simulated routing cache soil changed")
+                        cache_status = {"status": "simulated_cache_hit"}
+                        audit.event(attempt, "simulated_cache_hit")
+                    ok, metrics = True, simulate_metrics(subbasin_id, run_id, candidate_id, params)
+                else:
+                    vic_cfg = self._vic_configs.get(subbasin_id)
+                    if vic_cfg is None:
+                        raise ValueError("No VIC config registered for basin: " + subbasin_id)
+                    if subbasin_id in self._cache.active:
+                        cache_status = self._cache.verify(subbasin_id, vic_cfg, params, upstream_soil_info)
+                        vic_cfg = replace(vic_cfg, vic_flux_source=cache_status["flux_dir"])
+                        audit.event(attempt, "cache_hit", cache_status=cache_status)
+                    elif vic_cfg.vic_flux_source:
+                        raise CacheMismatchError("Unmanifested vic_flux_source is not allowed")
+                    tag = phase_tag or f"round_{run_id}_c{candidate_id}"
+                    log = log_path or str(audit.root / "logs" / (attempt["attempt_id"] + ".log"))
+                    input_key = (self._reference_cache.signature(self, subbasin_id, params,
+                                 upstream_soil_info, upstream_routing_info) if self._reference_cache else None)
+                    ok, metrics = run_vic_real(vic_cfg, run_id, params, tag, log,
+                                              upstream_routing_info=upstream_routing_info,
+                                              upstream_soil_info=upstream_soil_info,
+                                              runtime_event=audit.callback(attempt))
+                    if input_key and input_key != self._reference_cache.signature(
+                            self, subbasin_id, params, upstream_soil_info, upstream_routing_info):
+                        raise CacheMismatchError("Evaluation inputs changed during model execution")
+                record = audit.finish(attempt, ok, metrics=metrics,
+                             error=None if ok else {"type": "EvaluationFailure", "metrics": metrics},
+                             effective_parameters=params, cache_status=cache_status,
+                             evaluation_input_key=input_key if self.mode == "real" else None)
+                if self._reference_cache is not None and input_key:
+                    self._reference_cache.store(input_key, record)
+                return ok, metrics
+        except Exception as error:
+            metrics = {**_nan_metrics(), "native_error" if valid_params else "parameter_error":
+                       type(error).__name__ + ": " + str(error)}
+            if not attempt.get("finished"):
+                audit.finish(attempt, False, metrics=metrics,
+                             error={"type": type(error).__name__, "message": str(error)},
+                             effective_parameters=params if valid_params else None,
+                             cache_status=cache_status)
+            return False, metrics
 
-        `upstream_cama_info` is accepted for a uniform executor interface but is
-        unused here — CaMa channel locking only applies to vic_cama_flood.
-        """
-        if self.mode == "simulate":
-            metrics = simulate_metrics(subbasin_id, run_id, candidate_id, params)
-            return True, metrics
-        else:
-            vic_cfg = self._vic_configs.get(subbasin_id)
-            if vic_cfg is None:
-                logger.error("No VIC config registered for basin: %s", subbasin_id)
-                return False, _nan_metrics()
-            tag = phase_tag or f"round_{run_id}_c{candidate_id}"
-            log = log_path or f"/tmp/vic_{subbasin_id}_{run_id}_{candidate_id}.log"
-            return run_vic_real(vic_cfg, run_id, params, tag, log,
-                                upstream_routing_info=upstream_routing_info,
-                                upstream_soil_info=upstream_soil_info)
+    def reuse_candidate(self, subbasin_id, run_id, candidate_id, params, phase_tag, source, metrics,
+                        upstream_routing_info=None, upstream_soil_info=None):
+        """Fill a candidate slot with the result of an identical evaluation of this round.
+
+        The graph calls this instead of run() when a station's candidates of one round carry
+        the same parameters: same station, same parameters, same upstream state, so the model
+        would return the same discharge. See NativeAudit.reuse."""
+        audit = self._ensure_audit(subbasin_id)
+        with self._basin_lock(subbasin_id):
+            require_execution_inputs(params, upstream_routing_info=upstream_routing_info,
+                                     upstream_soil_info=upstream_soil_info)
+            audit.reuse(source, metrics, params, subbasin_id=subbasin_id, run_id=run_id,
+                        candidate_id=candidate_id, phase_tag=phase_tag, mode=self.mode,
+                        parameters_submitted=params,
+                        upstream_soil=json_safe(upstream_soil_info or []),
+                        upstream_routing=json_safe(upstream_routing_info or []))
 
     def validate_all(self) -> Dict[str, List[str]]:
         """Validate all registered VIC configs. Returns {basin: [missing_paths]}."""

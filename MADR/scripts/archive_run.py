@@ -1,40 +1,42 @@
 #!/usr/bin/env python3
-"""Tiered post-run archiver: shrink a finished run directory ~10x while
-keeping everything that cannot be regenerated.
+"""Archiver for a finished run: shrinks the run directory and keeps everything that cannot be made again.
 
-Retention policy (rationale: keep by *non-regenerability*, not by habit —
-the physics is deterministic and can always be re-run from the stored
-parameters; the LLM conversation cannot):
+The rule: keep by what cannot be regenerated. A model run can be repeated from the stored
+parameters; an LLM reply cannot.
 
-  Tier A — non-regenerable, keep forever (llm_calls.jsonl, provenance/,
-           ledgers, round results/messages/leader_decision/round_meta,
-           run_manifest, final_summary, exploration summaries, ABORTED_*).
-           Never touched by this script.
-  Tier B — expensive but regenerable, keep compressed:
-           routing_result daily series (.day / .day_mm) are gzipped;
-           derived aggregations (.month/.month_mm/.year/.year_mm/
-           .end_of_month) are deleted — all recomputable from .day.
-  Tier C — working files / caches, deleted on success:
-           <sid>_calibration_ai/ (live working dir of the last round),
-           cached_vic_runoff/, __pycache__/, .DS_Store.
-  Checkpoints — langgraph_checkpoints.db(+wal/shm) is a resume mechanism,
-           not an archive. Once the verbatim llm_calls.jsonl exists, the
-           DB is VACUUMed into a compressed archive copy and removed.
-           If llm_calls.jsonl is absent (pre-hook runs), the DB is KEPT —
-           it is then the only replay source.
+  Kept as it is      llm_calls.jsonl, provenance/, the station ledgers, process_trace.jsonl,
+                     the round records (results, messages, process_trace, center_references,
+                     attribution, leader_decision.md, round_meta.json), native_audit/,
+                     representative_result/, final_confirmation_result/, run_manifest.json,
+                     final_summary.json, convergence.png and any file not named below.
+  Compressed         round_*/routing_result and round_*/center_references/routing_result
+                     (VIC + Lohmann): the daily series (.day, .day_mm) are gzipped; the files
+                     derived from them (.month, .month_mm, .year, .year_mm, .end_of_month)
+                     are deleted.
+  Deleted            working directories and caches: <station>_calibration_ai/ (VIC + Lohmann),
+                     model_scratch/ (the other models), routing_cache/ (VIC fluxes held for
+                     the routing-only phase), __pycache__/, .DS_Store.
+  Checkpoints        langgraph_checkpoints.db serves resuming, not the record. When
+                     llm_calls.jsonl exists, the database is written compactly to
+                     langgraph_checkpoints.vacuum.db.gz and removed with its -wal and -shm
+                     files. Without llm_calls.jsonl it is kept.
 
-Safety rules:
-  * Dry-run by default: prints the plan; nothing changes without --apply.
-  * Refuses to run without run_manifest.json (not a run dir).
-  * Refuses to clean an aborted run (ABORTED_*.md) unless --force:
-    failed runs keep all working files for post-mortem and resume.
-  * Never follows symlinks; only touches paths inside --run-dir.
+After archiving, the run can no longer be resumed, and a new export of the representative
+result from this directory is not supported; the exports made at the end of the run are kept.
+Files outside the run directory are never touched (for VIC + CaMa-Flood: the runoff files in
+forcing_dir and the CaMa-Flood package).
 
-Usage:
-    python -m scripts.archive_run --run-dir /path/to/run          # dry-run
-    python -m scripts.archive_run --run-dir /path/to/run --apply  # execute
+Safety:
+  * Nothing changes without --apply; the default prints the plan.
+  * A directory without run_manifest.json is refused.
+  * A run without final_summary.json (not finished), or whose summary does not say
+    audit_complete, is refused unless --force: such a run keeps its working files for
+    resuming and for finding out what happened.
+  * Symbolic links are never followed and nothing outside --run-dir is touched.
+
+    python -m scripts.archive_run --run-dir /path/to/run            # plan only
+    python -m scripts.archive_run --run-dir /path/to/run --apply
 """
-
 from __future__ import annotations
 
 import argparse
@@ -44,50 +46,49 @@ import hashlib
 import json
 import shutil
 import sqlite3
-import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
-# routing_result extensions (text after the LAST dot in the file name;
-# note station files look like "BB   .day" — name ends with the extension)
-ROUTING_DELETE_EXTS = {"month", "month_mm", "year", "year_mm", "end_of_month"}
-ROUTING_GZIP_EXTS = {"day", "day_mm"}
-
-CACHE_DIR_NAMES = {"cached_vic_runoff", "__pycache__"}
-NOISE_FILE_NAMES = {".DS_Store"}
+ROUTING_DELETE = {"month", "month_mm", "year", "year_mm", "end_of_month"}
+ROUTING_GZIP = {"day", "day_mm"}
+ROUTING_DIRS = ("round_*/routing_result", "round_*/center_references/routing_result")
+WORKING_DIRS = {"model_scratch", "routing_cache", "__pycache__"}
+NOISE_FILES = {".DS_Store"}
 
 
-def _size_of(path: Path) -> int:
-    if path.is_file() and not path.is_symlink():
+def size_of(path: Path) -> int:
+    if path.is_symlink():
+        return 0
+    if path.is_file():
         return path.stat().st_size
     total = 0
-    for p in path.rglob("*"):
-        if p.is_file() and not p.is_symlink():
+    for item in path.rglob("*"):
+        if item.is_file() and not item.is_symlink():
             try:
-                total += p.stat().st_size
+                total += item.stat().st_size
             except OSError:
                 pass
     return total
 
 
-def _fmt(nbytes: int) -> str:
+def fmt(nbytes: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if nbytes < 1024 or unit == "GB":
-            return f"{nbytes:.1f} {unit}" if unit != "B" else f"{nbytes} B"
+            return f"{nbytes:.1f} {unit}" if unit != "B" else f"{int(nbytes)} B"
         nbytes /= 1024.0
     return f"{nbytes:.1f} GB"
 
 
-def _inside(run_dir: Path, p: Path) -> bool:
+def inside(run_dir: Path, path: Path) -> bool:
     try:
-        p.resolve().relative_to(run_dir.resolve())
+        path.resolve().relative_to(run_dir.resolve())
         return True
     except ValueError:
         return False
 
 
 class Plan:
-    """Collects planned actions; executes them only with apply=True."""
+    """The planned actions; nothing is done before apply_plan."""
 
     def __init__(self, run_dir: Path):
         self.run_dir = run_dir
@@ -95,203 +96,192 @@ class Plan:
         self.delete_files: List[Path] = []
         self.gzip_files: List[Path] = []
         self.notes: List[str] = []
-        self.checkpoint_action: str = "keep (no decision yet)"
+        self.checkpoint_action = "none found"
 
     def summarize(self) -> str:
-        lines = []
-        del_bytes = sum(_size_of(p) for p in self.delete_dirs) + \
-            sum(_size_of(p) for p in self.delete_files)
-        gz_bytes = sum(_size_of(p) for p in self.gzip_files)
-        lines.append(f"  Tier C deletions: {len(self.delete_dirs)} dirs, "
-                     f"{len(self.delete_files)} files  ({_fmt(del_bytes)})")
-        lines.append(f"  Tier B gzip:      {len(self.gzip_files)} files "
-                     f"({_fmt(gz_bytes)} before compression)")
-        lines.append(f"  Checkpoints:      {self.checkpoint_action}")
-        for n in self.notes:
-            lines.append(f"  Note: {n}")
+        deleted = sum(size_of(p) for p in self.delete_dirs) + sum(size_of(p) for p in self.delete_files)
+        lines = [f"  Deleted:      {len(self.delete_dirs)} directories, {len(self.delete_files)} files ({fmt(deleted)})",
+                 f"  Compressed:   {len(self.gzip_files)} files ({fmt(sum(size_of(p) for p in self.gzip_files))} before)",
+                 f"  Checkpoints:  {self.checkpoint_action}"]
+        lines += [f"    {path.relative_to(self.run_dir)}/" for path in self.delete_dirs]
+        lines += [f"  Note: {note}" for note in self.notes]
         return "\n".join(lines)
 
 
-def build_plan(run_dir: Path, keep_checkpoints: bool,
-               keep_aggregates: bool) -> Plan:
+def build_plan(run_dir: Path, keep_checkpoints: bool = False, keep_aggregates: bool = False) -> Plan:
     plan = Plan(run_dir)
+    for path in sorted(run_dir.iterdir()):
+        if path.is_symlink():
+            plan.notes.append(f"symbolic link left alone: {path.name}")
+        elif path.is_dir() and (path.name.endswith("_calibration_ai") or path.name in WORKING_DIRS):
+            plan.delete_dirs.append(path)
+    for path in sorted(run_dir.rglob("__pycache__")):
+        if path.is_dir() and not path.is_symlink() and not any(parent in plan.delete_dirs for parent in path.parents) \
+                and path not in plan.delete_dirs:
+            plan.delete_dirs.append(path)
+    for path in sorted(run_dir.rglob("*")):
+        if path.name in NOISE_FILES and path.is_file() and not path.is_symlink():
+            plan.delete_files.append(path)
 
-    # --- Tier C: working dirs and caches ---
-    for p in sorted(run_dir.iterdir()):
-        if p.is_symlink():
-            plan.notes.append(f"symlink skipped: {p.name}")
-            continue
-        if p.is_dir() and (p.name.endswith("_calibration_ai")
-                           or p.name in CACHE_DIR_NAMES):
-            plan.delete_dirs.append(p)
-    for p in run_dir.rglob("__pycache__"):
-        if p.is_dir() and _inside(run_dir, p) and p not in plan.delete_dirs:
-            plan.delete_dirs.append(p)
-    for p in run_dir.rglob("*"):
-        if p.name in NOISE_FILE_NAMES and p.is_file():
-            plan.delete_files.append(p)
-
-    # --- Tier B: routing_result pruning + compression ---
-    for rr in sorted(run_dir.glob("round_*/routing_result")):
-        for f in rr.rglob("*"):
-            if not f.is_file() or f.is_symlink():
+    for pattern in ROUTING_DIRS:
+        for routing in sorted(run_dir.glob(pattern)):
+            if routing.is_symlink() or not routing.is_dir():
                 continue
-            if f.suffix == ".gz":
-                continue
-            ext = f.name.rsplit(".", 1)[-1].strip() if "." in f.name else ""
-            if ext in ROUTING_DELETE_EXTS and not keep_aggregates:
-                plan.delete_files.append(f)
-            elif ext in ROUTING_GZIP_EXTS:
-                plan.gzip_files.append(f)
+            for path in sorted(routing.rglob("*")):
+                if not path.is_file() or path.is_symlink() or path.suffix == ".gz":
+                    continue
+                extension = path.name.rsplit(".", 1)[-1].strip() if "." in path.name else ""
+                if extension in ROUTING_DELETE and not keep_aggregates:
+                    plan.delete_files.append(path)
+                elif extension in ROUTING_GZIP:
+                    plan.gzip_files.append(path)
 
-    # --- Checkpoints ---
-    db = run_dir / "langgraph_checkpoints.db"
-    llm_log = run_dir / "llm_calls.jsonl"
-    if not db.exists():
+    database = run_dir / "langgraph_checkpoints.db"
+    calls = run_dir / "llm_calls.jsonl"
+    if not database.exists():
         plan.checkpoint_action = "none found"
     elif keep_checkpoints:
-        plan.checkpoint_action = "keep (--keep-checkpoints)"
-    elif llm_log.exists() and llm_log.stat().st_size > 0:
-        plan.checkpoint_action = (
-            "VACUUM INTO langgraph_checkpoints.vacuum.db.gz, "
-            "then delete db/-wal/-shm (verbatim llm_calls.jsonl present)"
-        )
+        plan.checkpoint_action = "kept (--keep-checkpoints)"
+    elif calls.is_file() and calls.stat().st_size > 0:
+        plan.checkpoint_action = ("VACUUM INTO langgraph_checkpoints.vacuum.db.gz, then delete the database "
+                                  f"with its -wal and -shm files ({fmt(size_of(database))} now)")
     else:
-        plan.checkpoint_action = (
-            "KEEP — llm_calls.jsonl missing/empty; the checkpoint DB is the "
-            "only replay source for this run"
-        )
+        plan.checkpoint_action = "KEPT: llm_calls.jsonl is missing or empty, the database is the only record of the calls"
     return plan
 
 
 def apply_plan(plan: Plan) -> None:
     run_dir = plan.run_dir
-    for p in plan.delete_dirs:
-        if _inside(run_dir, p) and p.exists():
-            shutil.rmtree(p, ignore_errors=True)
-    for p in plan.delete_files:
-        if _inside(run_dir, p) and p.exists():
+    for path in plan.delete_dirs:
+        if inside(run_dir, path) and path.exists() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+    for path in plan.delete_files:
+        if inside(run_dir, path) and path.exists():
             try:
-                p.unlink()
+                path.unlink()
             except OSError:
                 pass
-    for p in plan.gzip_files:
-        if not (_inside(run_dir, p) and p.exists()):
+    for path in plan.gzip_files:
+        if not (inside(run_dir, path) and path.exists()):
             continue
-        gz_path = p.with_name(p.name + ".gz")
-        with open(p, "rb") as src, gzip.open(gz_path, "wb", compresslevel=6) as dst:
-            shutil.copyfileobj(src, dst)
-        p.unlink()
+        target = path.with_name(path.name + ".gz")
+        with open(path, "rb") as source, gzip.open(target, "wb", compresslevel=6) as compressed:
+            shutil.copyfileobj(source, compressed)
+        path.unlink()
 
     if plan.checkpoint_action.startswith("VACUUM"):
-        db = run_dir / "langgraph_checkpoints.db"
-        vac = run_dir / "langgraph_checkpoints.vacuum.db"
-        if vac.exists():
-            vac.unlink()
-        conn = sqlite3.connect(str(db))
+        database = run_dir / "langgraph_checkpoints.db"
+        compact = run_dir / "langgraph_checkpoints.vacuum.db"
+        if compact.exists():
+            compact.unlink()
+        connection = sqlite3.connect(str(database))
         try:
-            conn.execute("VACUUM INTO ?", (str(vac),))
+            connection.execute("VACUUM INTO ?", (str(compact),))
         finally:
-            conn.close()
-        gz_path = vac.with_name(vac.name + ".gz")
-        with open(vac, "rb") as src, gzip.open(gz_path, "wb", compresslevel=6) as dst:
-            shutil.copyfileobj(src, dst)
-        vac.unlink()
-        for side in (db, Path(str(db) + "-wal"), Path(str(db) + "-shm")):
+            connection.close()
+        with open(compact, "rb") as source, gzip.open(compact.with_name(compact.name + ".gz"), "wb",
+                                                      compresslevel=6) as compressed:
+            shutil.copyfileobj(source, compressed)
+        compact.unlink()
+        for side in (database, Path(str(database) + "-wal"), Path(str(database) + "-shm")):
             if side.exists():
                 side.unlink()
 
 
 def write_checksums(run_dir: Path) -> Path:
-    sums_path = run_dir / "SHA256SUMS"
+    sums = run_dir / "SHA256SUMS"
     entries: List[Tuple[str, str]] = []
-    for p in sorted(run_dir.rglob("*")):
-        if not p.is_file() or p.is_symlink() or p == sums_path:
+    for path in sorted(run_dir.rglob("*")):
+        if not path.is_file() or path.is_symlink() or path == sums:
             continue
-        h = hashlib.sha256()
-        with open(p, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        entries.append((h.hexdigest(), str(p.relative_to(run_dir))))
-    with sums_path.open("w", encoding="utf-8") as f:
-        for digest, rel in entries:
-            f.write(f"{digest}  {rel}\n")
-    return sums_path
+        digest = hashlib.sha256()
+        with open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+        entries.append((digest.hexdigest(), str(path.relative_to(run_dir))))
+    with sums.open("w", encoding="utf-8") as stream:
+        for digest, relative in entries:
+            stream.write(f"{digest}  {relative}\n")
+    return sums
 
 
-def write_retention_md(run_dir: Path, plan_summary: str,
-                       size_before: int, size_after: int) -> None:
-    text = f"""# RETENTION — tiered archive record
+def write_retention(run_dir: Path, plan_summary: str, before: int, after: int) -> None:
+    (run_dir / "RETENTION.md").write_text(f"""# RETENTION: record of the archiving
 
 - Archived at: {dt.datetime.now(dt.timezone.utc).isoformat()}
-- Size before: {_fmt(size_before)}
-- Size after:  {_fmt(size_after)}
+- Size before: {fmt(before)}
+- Size after:  {fmt(after)}
 
-## Policy
-Keep by non-regenerability. Tier A (non-regenerable: verbatim LLM calls,
-provenance, ledgers, per-round results/messages/decisions) is never touched.
-Tier B (regenerable but expensive: routing daily series) is gzipped; derived
-aggregations (.month/.year/...) are deleted — recomputable from .day.
-Tier C (working files: *_calibration_ai, caches, checkpoints after the
-verbatim log exists) is removed on success. Aborted runs are not cleaned.
+## Rule
+Kept by what cannot be regenerated. The LLM calls, provenance, ledgers, round records,
+native_audit/ and the exported results are as the run wrote them. Daily routing series under
+round_*/routing_result are gzipped and the series derived from them deleted. Working
+directories, caches and (once llm_calls.jsonl exists) the checkpoint database are removed.
+This run cannot be resumed, and a new export of its representative result from this directory
+is not supported; the exports made at the end of the run are kept.
 
-## Actions taken
+## Actions
 {plan_summary}
 
 ## Verification
-`SHA256SUMS` covers every remaining file; verify with:
+SHA256SUMS lists every remaining file except itself:
     shasum -a 256 -c SHA256SUMS
-"""
-    (run_dir / "RETENTION.md").write_text(text, encoding="utf-8")
+""", encoding="utf-8")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--run-dir", required=True, help="Finished run directory")
-    ap.add_argument("--apply", action="store_true",
-                    help="Execute the plan (default: dry-run)")
-    ap.add_argument("--keep-checkpoints", action="store_true",
-                    help="Do not touch langgraph_checkpoints.db")
-    ap.add_argument("--keep-aggregates", action="store_true",
-                    help="Keep .month/.year/... routing aggregations")
-    ap.add_argument("--force", action="store_true",
-                    help="Archive even if the run has an ABORTED_*.md marker")
-    args = ap.parse_args()
+def refusal(run_dir: Path, force: bool):
+    """Why this directory is not archived, or None."""
+    if not run_dir.is_dir():
+        return 2, f"ERROR: not a directory: {run_dir}"
+    if not (run_dir / "run_manifest.json").exists():
+        return 2, f"ERROR: {run_dir} has no run_manifest.json: not a run directory"
+    if force:
+        return None
+    summary = run_dir / "final_summary.json"
+    if not summary.is_file():
+        return 3, ("REFUSED: no final_summary.json, the run has not finished. Its working files serve resuming "
+                   "and finding out what happened. Use --force to archive it anyway.")
+    try:
+        complete = json.loads(summary.read_text(encoding="utf-8")).get("audit_complete") is True
+    except (OSError, ValueError):
+        complete = False
+    if not complete:
+        return 3, ("REFUSED: final_summary.json does not say audit_complete. Keep the working files until the "
+                   "reason is known. Use --force to archive it anyway.")
+    return None
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--run-dir", required=True, help="Directory of a finished run")
+    parser.add_argument("--apply", action="store_true", help="Carry out the plan (default: print it)")
+    parser.add_argument("--keep-checkpoints", action="store_true", help="Leave langgraph_checkpoints.db as it is")
+    parser.add_argument("--keep-aggregates", action="store_true", help="Keep the .month, .year, ... routing series")
+    parser.add_argument("--force", action="store_true", help="Archive a run that is unfinished or has an incomplete audit")
+    args = parser.parse_args(argv)
 
     run_dir = Path(args.run_dir).resolve()
-    if not run_dir.is_dir():
-        print(f"ERROR: not a directory: {run_dir}")
-        return 2
-    if not (run_dir / "run_manifest.json").exists():
-        print(f"ERROR: {run_dir} has no run_manifest.json — refusing "
-              f"(is this really a run directory?)")
-        return 2
+    refused = refusal(run_dir, args.force)
+    if refused:
+        print(refused[1])
+        return refused[0]
 
-    aborted = sorted(run_dir.glob("ABORTED_*.md"))
-    if aborted and not args.force:
-        print(f"REFUSED: aborted run ({aborted[0].name}). Failed runs keep "
-              f"all working files for resume/post-mortem. Use --force to "
-              f"override.")
-        return 3
-
-    size_before = _size_of(run_dir)
+    before = size_of(run_dir)
     plan = build_plan(run_dir, args.keep_checkpoints, args.keep_aggregates)
-    plan_summary = plan.summarize()  # capture sizes BEFORE anything is deleted
-
-    print(f"Run dir: {run_dir}")
-    print(f"Size:    {_fmt(size_before)}")
+    plan_summary = plan.summarize()   # sizes are read before anything is deleted
+    print(f"Run directory: {run_dir}")
+    print(f"Size:          {fmt(before)}")
     print("Plan:")
     print(plan_summary)
-
     if not args.apply:
-        print("\nDRY-RUN ONLY — nothing was changed. Re-run with --apply.")
+        print("\nPlan only: nothing was changed. Add --apply to carry it out.")
         return 0
 
     apply_plan(plan)
+    after_actions = size_of(run_dir)
+    write_retention(run_dir, plan_summary, before, after_actions)
     sums = write_checksums(run_dir)
-    size_after = _size_of(run_dir)
-    write_retention_md(run_dir, plan_summary, size_before, size_after)
-    print(f"\nDone. {_fmt(size_before)} -> {_fmt(size_after)}")
+    print(f"\nDone. {fmt(before)} -> {fmt(size_of(run_dir))}")
     print(f"Checksums: {sums}")
     print(f"Record:    {run_dir / 'RETENTION.md'}")
     return 0

@@ -1,22 +1,8 @@
-"""
-Initial Exploration Module — Pure code, zero LLM calls.
+"""Numerical exploration without LLM calls.
 
-Before the agent-guided calibration loop begins, this module runs a
-code-only parameter sweep to find a good starting center for each basin.
-
-Strategy (per basin):
-  - N_NEAR samples near the default center (Gaussian perturbation)
-  - N_RANDOM samples uniformly across the full parameter range
-  - All samples are evaluated with VIC+Routing
-  - The best-performing parameter set becomes the new initial center
-
-This addresses the high-variance cold-start problem observed in v1,
-where the LLM-guided search sometimes started from a poor initial point.
-
-Usage:
-    from initial_explorer import run_initial_exploration
-    results = run_initial_exploration(orchestrator)
-"""
+Evaluate near-default and full-range samples, then summarize their outcomes for
+calibration. Exploration does not replace the configured initial centers or
+enter the calibration ledger; the first calibration round keeps its defaults."""
 
 import logging
 import math
@@ -27,6 +13,7 @@ from typing import Dict, List, Any, Optional, Tuple
 import numpy as np
 
 from .param_validator import normalize_params
+from .execution_protocol import candidate_score, is_finite
 
 logger = logging.getLogger(__name__)
 
@@ -37,17 +24,13 @@ def _generate_near_samples(
     active_keys: List[str],
     n_samples: int,
     spread: float = 0.15,
-    log_params: Optional[List[str]] = None,
+    log_keys=(),
 ) -> List[Dict[str, float]]:
     """Generate samples near the default center with Gaussian perturbation.
 
-    spread: fraction of parameter range used as std-dev.
-
-    log_params (optional): keys sampled in LOG space (geometric perturbation
-    about the center, std-dev = spread * log10(hi/lo) decades). Defaults to
-    None -> no log keys, so existing (VIC/SWAT) callers are byte-identical.
+    spread: fraction of parameter range used as std-dev. For a parameter in
+    log_keys the range and the perturbation are taken on the logarithmic axis.
     """
-    log_set = set(log_params or [])
     samples = []
     for _ in range(n_samples):
         s = dict(center)
@@ -55,11 +38,9 @@ def _generate_near_samples(
             if k not in param_ranges:
                 continue
             lo, hi = param_ranges[k]
-            if k in log_set and lo > 0 and hi > 0:
-                c = center.get(k, math.sqrt(lo * hi))
-                c = min(max(c, lo), hi)
-                std_dec = spread * (math.log10(hi) - math.log10(lo))
-                new_val = 10 ** (math.log10(c) + random.gauss(0, std_dec))
+            if k in log_keys:
+                std = (math.log(hi) - math.log(lo)) * spread
+                new_val = math.exp(math.log(center[k]) + random.gauss(0, std))
             else:
                 std = (hi - lo) * spread
                 new_val = center[k] + random.gauss(0, std)
@@ -73,23 +54,16 @@ def _generate_random_samples(
     active_keys: List[str],
     base_params: Dict[str, float],
     n_samples: int,
-    log_params: Optional[List[str]] = None,
+    log_keys=(),
 ) -> List[Dict[str, float]]:
     """Generate Latin-Hypercube-like uniform random samples.
 
     For simplicity we use stratified random (divide each dim into n_samples
-    strata) when n_samples <= 30, otherwise pure uniform.
-    Non-active keys are kept at base_params values.
-
-    log_params (optional): keys drawn LOG-uniformly across [lo, hi] (strata
-    edges on log10 axis). Defaults to None -> no log keys, so existing
-    (VIC/SWAT) callers are byte-identical.
+    strata) when n_samples <= 50, otherwise pure uniform.
+    Non-active keys are kept at base_params values. A parameter in log_keys is
+    sampled uniformly in its logarithm, so every decade of its range receives
+    the same number of samples.
     """
-    log_set = set(log_params or [])
-
-    def _is_log(k, lo, hi):
-        return k in log_set and lo > 0 and hi > 0
-
     samples = []
     if n_samples <= 50:
         # Stratified random per dimension
@@ -98,9 +72,9 @@ def _generate_random_samples(
             if k not in param_ranges:
                 continue
             lo, hi = param_ranges[k]
-            if _is_log(k, lo, hi):
-                edges = np.logspace(np.log10(lo), np.log10(hi), n_samples + 1)
-                vals = [10 ** random.uniform(np.log10(edges[i]), np.log10(edges[i + 1]))
+            if k in log_keys:
+                edges = np.linspace(math.log(lo), math.log(hi), n_samples + 1)
+                vals = [min(hi, max(lo, math.exp(random.uniform(edges[i], edges[i + 1]))))
                         for i in range(n_samples)]
             else:
                 edges = np.linspace(lo, hi, n_samples + 1)
@@ -121,8 +95,8 @@ def _generate_random_samples(
                 if k not in param_ranges:
                     continue
                 lo, hi = param_ranges[k]
-                if _is_log(k, lo, hi):
-                    s[k] = 10 ** random.uniform(np.log10(lo), np.log10(hi))
+                if k in log_keys:
+                    s[k] = min(hi, max(lo, math.exp(random.uniform(math.log(lo), math.log(hi)))))
                 else:
                     s[k] = random.uniform(lo, hi)
             samples.append(s)
@@ -132,7 +106,7 @@ def _generate_random_samples(
 def run_initial_exploration(
     orchestrator,
     n_near: int = 10,
-    n_random: int = 20,
+    n_random: int = 40,
     vic_only_keys: Optional[List[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Run initial exploration for all basins.
@@ -155,8 +129,11 @@ def run_initial_exploration(
         {basin_id: {"best_params": {...}, "best_nse": float,
                      "all_results": [...], "summary_text": str}}
     """
+    from . import model_spec
+    spec = model_spec.active()
     if vic_only_keys is None:
-        vic_only_keys = ["binfilt", "Ds", "Dsmax", "Ws", "soil_d2", "soil_d3"]
+        vic_only_keys = list(spec.phases[spec.first_phase])
+    log_keys = tuple(spec.log_keys)
 
     n_total = n_near + n_random
     logger.info("="*60)
@@ -167,8 +144,8 @@ def run_initial_exploration(
     results = {}
     t_start = time.time()
 
-    # Run basin-by-basin in topological order (upstream first)
-    # so downstream basins can use upstream best params for composite soil
+    # Evaluate basins in topological order using configured upstream centers.
+    # Exploration results do not replace those centers.
     for level_sids in orchestrator.topo_levels:
         for sid in level_sids:
             t_basin = time.time()
@@ -177,10 +154,10 @@ def run_initial_exploration(
 
             # Generate samples
             near_samples = _generate_near_samples(
-                center, param_ranges, vic_only_keys, n_near
+                center, param_ranges, vic_only_keys, n_near, log_keys=log_keys
             )
             random_samples = _generate_random_samples(
-                param_ranges, vic_only_keys, center, n_random
+                param_ranges, vic_only_keys, center, n_random, log_keys=log_keys
             )
             # R1 will run with exact defaults, so exploration skips it
             all_samples = near_samples + random_samples
@@ -190,7 +167,8 @@ def run_initial_exploration(
             logger.info("  [%s] Evaluating %d samples (%d near + %d random)...",
                         sid, len(all_samples), n_near, n_random)
 
-            # Build upstream info (use current best from already-explored basins)
+            # Read upstream parameters from the unchanged configured centers;
+            # exploration optima do not replace the downstream input background.
             up_routing_info = orchestrator._build_upstream_routing_info(sid)
             up_soil_info = orchestrator._build_upstream_soil_info(sid)
 
@@ -206,20 +184,22 @@ def run_initial_exploration(
                     upstream_routing_info=up_routing_info,
                     upstream_soil_info=up_soil_info,
                 )
-                nse = metrics.get("NSE", float("-inf")) if ok else float("-inf")
+                nse = candidate_score(ok, metrics)
                 basin_results.append({
                     "sample_id": i,
                     "params": params,
                     "metrics": metrics if ok else {},
                     "nse": nse,
                     "ok": ok,
-                    "label": "default" if i == 0 else ("near" if i <= n_near else "random"),
+                    "label": "near" if i < n_near else "random",
                 })
 
             # Sort by NSE descending
             basin_results.sort(key=lambda x: x["nse"], reverse=True)
 
             best = basin_results[0]
+            if not is_finite(best["nse"]):
+                raise RuntimeError("All initial exploration candidates invalid: " + sid)
             top5_nse = [r["nse"] for r in basin_results[:5]]
 
             elapsed = time.time() - t_basin
@@ -228,7 +208,7 @@ def run_initial_exploration(
                         sid, elapsed, best["nse"], best["sample_id"],
                         best["label"], min(top5_nse), max(top5_nse))
 
-            # Build compact summary for Leader prompt (matches original TRA format)
+            # Build compact summary for Leader prompt
             summary = (
                 f"{sid}: best_NSE={best['nse']:.4f} ({best['label']}) | "
                 f"top5=[{', '.join(f'{n:.3f}' for n in top5_nse)}] | "
@@ -247,7 +227,8 @@ def run_initial_exploration(
             # Exploration is informational only — do NOT update centers
             # Centers stay at expert defaults; calibration updates them dynamically
 
-            # Update latest_best_by_subbasin so downstream can use it
+            # Retain the exploration optimum as a Leader memory record only;
+            # downstream model inputs still use the unchanged centers.
             prev = orchestrator.leader.memory.latest_best_by_subbasin.get(sid, {})
             prev_nse = prev.get("metrics", {}).get("NSE", float("-inf"))
             if best["nse"] > prev_nse:
@@ -272,35 +253,9 @@ def run_initial_exploration(
     return results
 
 
-def format_exploration_summary(results: Dict[str, Dict]) -> str:
-    """Format exploration results as a compact parameter-direction guide for Leader.
-
-    Analyzes top-10 vs bottom-10 samples per basin to identify which param
-    regions work well. ~200 tokens total — injected in Round 1.
-    """
-    lines = ["### Exploration Insights (50 samples/basin)"]
-    for sid, r in results.items():
-        all_results = r.get("all_results", [])
-        if len(all_results) < 10:
-            lines.append(f"{sid}: best NSE={r['best_nse']:.3f}")
-            continue
-
-        # Sort by NSE, compare top-10 vs bottom-10 param means
-        sorted_r = sorted(all_results, key=lambda x: x.get("nse", -999), reverse=True)
-        top = sorted_r[:10]
-        bot = sorted_r[-10:]
-        top_nses = [x["nse"] for x in top]
-        hints = []
-        for k in ["binfilt", "Ds", "Dsmax", "Ws", "soil_d2", "soil_d3"]:
-            top_mean = np.mean([x["params"].get(k, 0) for x in top])
-            bot_mean = np.mean([x["params"].get(k, 0) for x in bot])
-            diff = top_mean - bot_mean
-            if abs(diff) > 0.01:
-                direction = "higher" if diff > 0 else "lower"
-                hints.append(f"{k}={direction}")
-        hint_str = ", ".join(hints) if hints else "no clear pattern"
-        lines.append(f"{sid}: best={r['best_nse']:.3f}, top10 range={min(top_nses):.3f}-{max(top_nses):.3f}, good direction: {hint_str}")
-    return "\n".join(lines)
+def format_exploration_summary(results, static_input_protocol=None):
+    from .metric_evidence import exploration_statistics
+    return exploration_statistics(results, static_input_protocol)
 
 
 def _compact_params(params: Dict[str, float], keys: List[str]) -> str:
